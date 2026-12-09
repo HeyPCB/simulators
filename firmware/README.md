@@ -14,6 +14,7 @@ for every chip here:
 | esp32c3-qemu | `esp32c3-fw-probe.flash.bin.gz` | `esp32-c3-devkitm-1`, 4 MB DIO | GPIO8 | GPIO9 | UART0 (TX GPIO21) |
 | esp32-qemu | `esp32-fw-probe.flash.bin.gz` | `esp32dev`, 4 MB DIO | GPIO2 | GPIO0 | UART0 (TX GPIO1) |
 | esp32s3-qemu | `esp32s3-fw-probe.flash.bin.gz` | `esp32-s3-devkitc-1`, 8 MB DIO, USB CDC off on boot | GPIO2 | GPIO0 | UART0 (TX GPIO43) |
+| esp32s3-qemu (second smoke, with `octal-psram-8m`) | `esp32s3-n8r8-fw-probe.flash.bin.gz` | `esp32-s3-devkitc-1` built as an N8R8 module: 8 MB QIO flash, octal PSRAM (`qio_opi`), USB CDC off on boot | GPIO2 | GPIO0 | UART0 (TX GPIO43) |
 | esp8266-emu | `esp8266-fw-probe.flash.bin.gz` | `d1_mini` (ESP-12), 4 MB DIO | GPIO2 | GPIO0 | UART0 (TX GPIO1) |
 
 Each `.flash.bin.gz` is the full flash image the simulator boots (bootloader,
@@ -39,6 +40,8 @@ descriptor carries the compile date and time (and a hash over the image), so
 the same source and packages rebuilt on 2026-12-09 differed from the
 2026-11-02 images in 74 bytes (the C3's). The ESP32-S3's image was added on
 2026-12-09 from that build; the other three were left as they were published.
+The S3's N8R8 image was added the same day from a second build, which also
+built the others; only the new image was kept.
 The Arduino core is pinned because espressif32 8.0.0 asks for `~4.30312.0`,
 which had come to resolve 4.30312.261116 by then.
 
