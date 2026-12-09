@@ -9,6 +9,7 @@ published as a public package. One folder per image.
 |---|---|---|---|---|---|
 | [`ghcr.io/heypcb/esp32c3-qemu`](https://github.com/orgs/HeyPCB/packages/container/package/esp32c3-qemu) | ESP32-C3 (RISC-V): GPIO in/out, UART, I2C | [lcgamboa/qemu `64aed503e34a`](https://github.com/lcgamboa/qemu/tree/64aed503e34a7f52f648374d7d5706ca6d71b606) (`esp32c3-picsimlab`) | GPL-2.0 (QEMU), GPL-2.0-or-later (sidecar) | `1.0.0`, `64aed503e34a` | amd64, arm64 |
 | [`ghcr.io/heypcb/esp32-qemu`](https://github.com/orgs/HeyPCB/packages/container/package/esp32-qemu) | ESP32 classic (Xtensa LX6): GPIO in/out, UART, I2C | [lcgamboa/qemu `64aed503e34a`](https://github.com/lcgamboa/qemu/tree/64aed503e34a7f52f648374d7d5706ca6d71b606) (`esp32-picsimlab`) | GPL-2.0 (QEMU), GPL-2.0-or-later (sidecar) | `1.0.0`, `64aed503e34a` | amd64, arm64 |
+| [`ghcr.io/heypcb/esp32s3-qemu`](https://github.com/orgs/HeyPCB/packages/container/package/esp32s3-qemu) | ESP32-S3 (Xtensa LX7): GPIO0–48 in/out, UART, I2C; 8 MB octal PSRAM on request | [lcgamboa/qemu `bdd57eb5ca77`](https://github.com/lcgamboa/qemu/tree/bdd57eb5ca77b5e63cbf1b260b42bd030d1934e2) (`esp32s3`, + `esp32s3-picsimlab.patch`: the `esp32s3-picsimlab` machine) | GPL-2.0 (QEMU), GPL-2.0-or-later (patch, sidecar) | `1.0.0`, `bdd57eb5ca77` | amd64, arm64 |
 | [`ghcr.io/heypcb/esp8266-emu`](https://github.com/orgs/HeyPCB/packages/container/package/esp8266-emu) | ESP8266 / ESP8285 (Xtensa LX106): GPIO0–16 in/out, UART | [digitake/esp8266-emulator `c4c840d59b60`](https://github.com/digitake/esp8266-emulator/tree/c4c840d59b6081c01cab56c6079fc089243c294d) (`esp8266emu`, + `uart-times.patch`) | MIT | `1.0.0`, `c4c840d59b60` | amd64, arm64 |
 
 Tags are never only `latest`: each image is tagged with its version and with
@@ -23,7 +24,8 @@ the upstream commit it was built from, and should be pulled by digest.
     <image>/image.env      version, tags, platforms, and how the smoke test drives it
     <image>/README.md      what it simulates, its protocol, its licence and source
     firmware/              fw-probe, the starter firmware the smoke tests boot, and its build
-    tools/build.sh         build every platform, smoke-test each, push
+    tools/build.sh         build every platform, smoke-test each, push (or one platform: ONLY_PLATFORM)
+    tools/index.sh         join platforms pushed one by one into the version's index
     tools/sidecar_smoke.py the smoke test (Python standard library + docker)
     tools/emu_smoke.py     the same smoke test for an image that runs its emulator directly (esp8266-emu)
     tools/scan.sh          the security checks run before anything is published
@@ -44,7 +46,9 @@ Then, from a checkout of this repository:
 The build downloads the pinned upstream source and checks its sha256; the
 images run with no network. `.github/workflows/build.yml` runs the same
 script on GitHub's runners, by hand only (`workflow_dispatch`), never on a
-push.
+push: each platform on a runner of its own architecture (`ONLY_PLATFORM`,
+pushed as `<version>-<arch>`), then `tools/index.sh` joins them under the
+version and upstream tags.
 
 ## The smoke test
 
@@ -70,7 +74,9 @@ An image is pushed only after every platform passes.
 - This repository's own build glue (Dockerfiles, `tools/`, `firmware/`,
   documentation) is MIT: [LICENSE](LICENSE).
 - Each image's `sidecar.c` and `build_lib.sh` are GPL-2.0-or-later: the
-  sidecar loads QEMU, and the build script follows the QEMU fork's own.
+  sidecar loads QEMU, and the build script follows the QEMU fork's own. So is
+  `esp32s3-qemu/esp32s3-picsimlab.patch`, HeyPCB's change to the fork's QEMU
+  source, which the image builds and carries.
 - QEMU and lcgamboa's fork are GPL-2.0. **Source offer**: every image names
   its exact upstream source (repository, commit and tarball sha256) in its
   README, in its labels (`ai.heypcb.upstream.source`,

@@ -2,6 +2,12 @@
 # costs no Actions minutes unless someone asks for a rebuild. Images are
 # normally built, smoke-tested and pushed from a maintainer's machine with
 # tools/build.sh; this is the same script on GitHub's runners.
+#
+# Each platform builds on a runner of its own architecture (ubuntu-24.04 and
+# ubuntu-24.04-arm, both free for a public repository): QEMU compiled under
+# arm64 emulation on an x86-64 runner risked the job's two-hour limit. Each
+# job smoke-tests its platform and pushes it as <version>-<arch>; the index
+# job then joins them under the version and upstream tags (tools/index.sh).
 name: build
 
 on:
@@ -23,12 +29,20 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-      - name: arm64 emulation
-        run: docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
       - name: containerd image store (multi-platform images)
         run: |
           echo '{"features":{"containerd-snapshotter":true}}' | sudo tee /etc/docker/daemon.json
@@ -36,11 +50,30 @@ jobs:
       - name: log in to ghcr.io
         if: ${{ inputs.push }}
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: build, smoke-test, push
+      - name: build, smoke-test, push this platform
         env:
           REVISION: ${{ github.sha }}
           IMAGE: ${{ inputs.image }}
           PUSH: ${{ inputs.push }}
+          ONLY_PLATFORM: ${{ matrix.platform }}
+          ARCH_TAG: ${{ matrix.arch }}
         run: |
           case "$IMAGE" in *[!a-z0-9-]*|"") echo "bad image name"; exit 2;; esac
           if [ "$PUSH" = "true" ]; then tools/build.sh "$IMAGE" --push; else tools/build.sh "$IMAGE"; fi
+
+  index:
+    needs: build
+    if: ${{ inputs.push }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - name: log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: join the platforms under the version and upstream tags
+        env:
+          REVISION: ${{ github.sha }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          case "$IMAGE" in *[!a-z0-9-]*|"") echo "bad image name"; exit 2;; esac
+          tools/index.sh "$IMAGE"

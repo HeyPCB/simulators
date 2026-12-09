@@ -13,6 +13,12 @@
 #define MCU_NAME "esp32c3"
 static const int LED_PIN = 8, BTN_PIN = 9, TX_PIN = 21, RX_PIN = 20;
 #define UART Serial0
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+// An ESP32-S3-DevKitC-1's pins: LED IO2, BOOT button IO0, UART0 on TXD0
+// GPIO43 / RXD0 GPIO44 (Serial0: the build keeps USB CDC off on boot).
+#define MCU_NAME "esp32s3"
+static const int LED_PIN = 2, BTN_PIN = 0, TX_PIN = 43, RX_PIN = 44;
+#define UART Serial0
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 // A WROOM-32 as a DevKitC wires it: LED IO2, BOOT button IO0, UART0 on TXD0/RXD0.
 #define MCU_NAME "esp32"
