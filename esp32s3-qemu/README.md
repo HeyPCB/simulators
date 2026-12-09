@@ -40,8 +40,15 @@ The protocol is [esp32c3-qemu's](../esp32c3-qemu/README.md#the-protocol).
   0x130, 0x530), which are other registers on the S3, and covers 34 pins.
   The S3's block here follows the S3's register map: GPIO0..48 as outputs and
   inputs (`GPIO_OUT`/`OUT1`, `ENABLE`/`ENABLE1`, `IN`/`IN1`), the pins'
-  interrupt types and the CPU interrupt (`PCPU_INT`), and the matrix's input
-  and output selections kept as written.
+  interrupt types and the CPU interrupt (`PCPU_INT`; a pin enabled for the
+  NMI alone does not raise it), and the matrix's input and output selections
+  kept as written. A pin's interrupt sees the level the firmware drives on
+  it, as the pad's input path does; a level-type interrupt enabled while its
+  pin already holds that level fires at once; the strap register is
+  read-only. A reset (`esp_restart`, a panic, a watchdog) releases every pin
+  the firmware drove: its direction goes back to input (a `D <pin> in`
+  line), a level it drove high is reported gone (`G <pin> 0`), and its pad
+  reads its starting level.
 - **The `esp32s3-picsimlab` machine** (`hw/xtensa/esp32s3.c`): Espressif's
   `esp32s3` machine, unchanged, registered a second time with
   - every GPIO's level and direction reported through the fork's PICSimLab
@@ -58,7 +65,10 @@ The protocol is [esp32c3-qemu's](../esp32c3-qemu/README.md#the-protocol).
   up to one tick (62.5 ns); a firmware that reads the clock in a loop
   (`millis()` in Arduino's `loop()`) saw it run slow. The S3's fw-probe
   toggled its 250 ms LED every 253 ms of the machine's time (1.2 %); with
-  the fix, every 249.99–250.00 ms. The ESP32-C3's machine shares this file.
+  the fix, every 249.99–250.00 ms, and `millis()` keeps the same offset from
+  the machine's clock over 10 s. The remainder is kept in 1/16 ns, the unit
+  in which a 62.5 ns tick is whole, so no rounding is left to pile up. The
+  ESP32-C3's machine shares this file.
 
 The other route, the same hooks added to [espressif/qemu](https://github.com/espressif/qemu)'s
 own esp32s3 machine, would also need this fork's GPIO model, its PICSimLab
@@ -84,7 +94,7 @@ the fork already has all four, so the patch is the smaller change.
   `millis()` follow the virtual clock; code timed by counting instructions
   runs slow. Measured on an unloaded arm64 host (2026-12-09, fw-probe, the
   library built in place): 0.64 s of host CPU per simulated second at
-  shift=4. Before the timer fix below it was 1.0 s at shift=4 and 3.3 s at
+  shift=4. Before the timer fix above it was 1.0 s at shift=4 and 3.3 s at
   shift=3, with the boot line no earlier at shift=3 (631 ms against 617 ms of
   machine time: Arduino's start-up waits on timers, not on instructions).
 
@@ -118,8 +128,13 @@ Rosetta), 2026-12-09, fw-probe: both platforms passed all three smoke checks.
 
 | platform | wall | LED gaps | pressed / released after the applied edge |
 |---|---|---|---|
-| linux/amd64 | 4.4 s | 249.7, then 250.0 ms | 20.9 / 20.6 ms |
-| linux/arm64 | 2.2 s | 249.7, then 250.0 ms | 20.9 / 20.1 ms |
+| linux/amd64 | 4.2 s | 249.7, then 250.0 ms | 19.7 / 20.5 ms |
+| linux/arm64 | 2.0 s | 249.7, then 250.0 ms | 20.7 / 21.6 ms |
+
+The one-platform path the workflow takes (`ONLY_PLATFORM=linux/amd64
+tools/build.sh esp32s3-qemu --save <file>`) passed the same smoke test, and
+its saved image loaded back as `linux/amd64`; `--push` with `ONLY_PLATFORM`
+is refused (exit 2).
 
 `tools/scan.sh` passed on both platforms (gitleaks 8.30.1, trufflehog
 3.100.1; no extra deny list on that host). Also measured on the library:
@@ -127,7 +142,10 @@ an R8 module's octal PSRAM (`octal-psram-8m`) reads back 8,388,608 bytes and
 a PSRAM sample PASS, and without the word the same image finds no PSRAM; a
 BME280's chip id (0x60) read over I2C0; GPIO47 (a `GPIO_OUT1` pin) driven; a
 falling-edge interrupt counted once per press; two runs of one image with no
-input gave the same pin edges and serial lines at the same machine times.
+input gave the same pin edges and serial lines at the same machine times; a
+low-level interrupt attached while its pin was held low fired at once; and an
+`esp_restart()` with GPIO4 driven high released it (`G 4 0`, `D 4 in`) before
+the second boot.
 
 ## Licence and source
 
