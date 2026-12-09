@@ -10,14 +10,19 @@
 # on an amd64 host, arm64 emulation (binfmt) to build and run arm64.
 #
 # One platform alone (.github/workflows/build.yml, each on a runner of its own
-# architecture): ONLY_PLATFORM=linux/arm64 ARCH_TAG=arm64 builds and
-# smoke-tests that platform as $IMG:$VERSION-$ARCH_TAG and, with --push,
-# pushes that tag only; tools/index.sh then joins the platforms under the
-# version and upstream tags.
+# architecture): ONLY_PLATFORM=linux/arm64 builds and smoke-tests that
+# platform as $IMG:$VERSION-arm64 (the platform's last part names the tag),
+# and with `--save <file>` writes it to that file (docker save). Nothing is
+# pushed from there: tools/publish.sh pushes the saved platforms only after
+# every one of them passed, and joins them under the version and upstream tags.
 set -eu
 NAME="$1"; shift
 PUSH=0
-[ "${1:-}" = "--push" ] && PUSH=1
+SAVE=""
+case "${1:-}" in
+  --push) PUSH=1 ;;
+  --save) SAVE="${2:?--save needs a file}" ;;
+esac
 cd "$(dirname "$0")/.."
 [ -f "$NAME/image.env" ] || { echo "no $NAME/image.env"; exit 2; }
 . "./$NAME/image.env"
@@ -26,9 +31,14 @@ IMG="ghcr.io/heypcb/$NAME"
 TAGS="-t $IMG:$VERSION -t $IMG:$UPSTREAM_TAG"
 if [ -n "${ONLY_PLATFORM:-}" ]; then
   case ",$PLATFORMS," in *",$ONLY_PLATFORM,"*) ;; *) echo "$ONLY_PLATFORM is not one of $PLATFORMS"; exit 2;; esac
-  case "${ARCH_TAG:-}" in ""|*[!a-z0-9]*) echo "ONLY_PLATFORM needs ARCH_TAG (e.g. arm64)"; exit 2;; esac
+  [ "$PUSH" = 0 ] || { echo "ONLY_PLATFORM builds one platform and pushes nothing: --save it, then tools/publish.sh"; exit 2; }
+  # The tag's suffix is the platform's last part, as tools/publish.sh reads it.
+  ARCH_TAG="${ONLY_PLATFORM##*/}"
+  case "$ARCH_TAG" in ""|*[!a-z0-9]*) echo "cannot name a tag after $ONLY_PLATFORM"; exit 2;; esac
   PLATFORMS="$ONLY_PLATFORM"
   TAGS="-t $IMG:$VERSION-$ARCH_TAG"
+elif [ -n "$SAVE" ]; then
+  echo "--save takes one platform: set ONLY_PLATFORM"; exit 2
 fi
 echo "== build $IMG:$VERSION ($PLATFORMS) revision $REVISION"
 # shellcheck disable=SC2086 # TAGS is two or four words
@@ -49,8 +59,9 @@ for p in $(echo "$PLATFORMS" | tr ',' ' '); do
       --mcu "$SMOKE_MCU" --led "$SMOKE_LED" --button "$SMOKE_BUTTON"
   fi
 done
-if [ "$PUSH" = 1 ] && [ -n "${ONLY_PLATFORM:-}" ]; then
-  docker push "$SMOKE_IMG"
+if [ -n "$SAVE" ]; then
+  docker save --platform "$ONLY_PLATFORM" -o "$SAVE" "$SMOKE_IMG"
+  ls -la "$SAVE"
   exit 0
 fi
 if [ "$PUSH" = 1 ]; then

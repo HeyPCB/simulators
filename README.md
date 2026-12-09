@@ -24,8 +24,8 @@ the upstream commit it was built from, and should be pulled by digest.
     <image>/image.env      version, tags, platforms, and how the smoke test drives it
     <image>/README.md      what it simulates, its protocol, its licence and source
     firmware/              fw-probe, the starter firmware the smoke tests boot, and its build
-    tools/build.sh         build every platform, smoke-test each, push (or one platform: ONLY_PLATFORM)
-    tools/index.sh         join platforms pushed one by one into the version's index
+    tools/build.sh         build every platform, smoke-test each, push (or one platform: ONLY_PLATFORM, --save)
+    tools/publish.sh       push platforms built and tested apart, then the version's index
     tools/sidecar_smoke.py the smoke test (Python standard library + docker)
     tools/emu_smoke.py     the same smoke test for an image that runs its emulator directly (esp8266-emu)
     tools/scan.sh          the security checks run before anything is published
@@ -46,9 +46,10 @@ Then, from a checkout of this repository:
 The build downloads the pinned upstream source and checks its sha256; the
 images run with no network. `.github/workflows/build.yml` runs the same
 script on GitHub's runners, by hand only (`workflow_dispatch`), never on a
-push: each platform on a runner of its own architecture (`ONLY_PLATFORM`,
-pushed as `<version>-<arch>`), then `tools/index.sh` joins them under the
-version and upstream tags.
+push: each platform on a runner of its own architecture (`ONLY_PLATFORM`),
+smoke-tested and handed on as an artifact; only when every platform passed
+does `tools/publish.sh` push them (as `<version>-<arch>`) and join them under
+the version and upstream tags.
 
 ## The smoke test
 

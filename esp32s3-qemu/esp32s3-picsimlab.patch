@@ -87,7 +87,7 @@
   * This program is free software; you can redistribute it and/or modify
   * it under the terms of the GNU General Public License version 2 or
   * (at your option) any later version.
-@@ -19,22 +32,299 @@
+@@ -19,22 +32,322 @@
  #include "hw/qdev-properties.h"
  #include "hw/gpio/esp32s3_gpio.h"
  
@@ -161,9 +161,11 @@
 +    return r;
 +}
 +
++/* The GPIO interrupt line carries the CPU interrupt (int_ena bit 0); a pin
++ * enabled for the NMI alone (bit 1) does not raise it. */
 +static void update_irq(ESP32S3GPIOState *s)
 +{
-+    qemu_set_irq(s->irq, (cpu_int(s, 0, 3) | cpu_int(s, 1, 3)) != 0);
++    qemu_set_irq(s->irq, (cpu_int(s, 0, 1) | cpu_int(s, 1, 1)) != 0);
 +}
 +
 +/* A level-type interrupt whose pin still holds its level stays raised. */
@@ -177,13 +179,11 @@
 +    }
 +}
 +
-+/* An input pin driven from outside (a button, a switch). */
-+static void set_gpio(void *opaque, int n, int val)
++/* Pin n's pad now reads val: from outside (a button, a switch) or driven by
++ * the firmware itself, whose level the pad's input path sees as the chip's
++ * does. An edge or level its interrupt type names latches its status. */
++static void pad_level(ESP32S3GPIOState *s, int n, int val)
 +{
-+    ESP32S3GPIOState *s = ESP32S3_GPIO(opaque);
-+    if (n < 0 || n >= ESP32S3_GPIO_COUNT) {
-+        return;
-+    }
 +    val = val ? 1 : 0;
 +    int old = level_of(s, n);
 +    if (val) {
@@ -195,6 +195,16 @@
 +        s->status[n / 32] |= 1u << (n % 32);
 +        update_irq(s);
 +    }
++}
++
++/* An input pin driven from outside (a button, a switch). */
++static void set_gpio(void *opaque, int n, int val)
++{
++    ESP32S3GPIOState *s = ESP32S3_GPIO(opaque);
++    if (n < 0 || n >= ESP32S3_GPIO_COUNT) {
++        return;
++    }
++    pad_level(s, n, val);
 +}
 +
 +static uint64_t esp32s3_gpio_read(void *opaque, hwaddr addr, unsigned int size)
@@ -273,7 +283,7 @@
 +    case S3_ENABLE1:      s->enable[1] = v & S3_HIGH_MASK; break;
 +    case S3_ENABLE1_W1TS: s->enable[1] |= v & S3_HIGH_MASK; break;
 +    case S3_ENABLE1_W1TC: s->enable[1] &= ~v; break;
-+    case S3_STRAP:        s->strap = v; break;
++    case S3_STRAP:        break; /* read-only on the chip: the levels latched at reset */
 +    case S3_STATUS:       s->status[0] = v; update_irq(s); break;
 +    case S3_STATUS_W1TS:  s->status[0] |= v; update_irq(s); break;
 +    case S3_STATUS_W1TC:  s->status[0] &= ~v; relatch_levels(s); update_irq(s); break;
@@ -284,6 +294,7 @@
 +    default:
 +        if (addr >= ESP32S3_GPIO_PIN0 && addr < ESP32S3_GPIO_PIN0 + 4 * ESP32S3_GPIO_REGS) {
 +            s->pin[(addr - ESP32S3_GPIO_PIN0) / 4] = v;
++            relatch_levels(s); /* a level type set while its pin already holds that level */
 +            update_irq(s);
 +        } else if (addr >= ESP32S3_GPIO_IN_SEL0 && addr < ESP32S3_GPIO_IN_SEL0 + 4 * ESP32S3_GPIO_IN_SIGS) {
 +            int n = (addr - ESP32S3_GPIO_IN_SEL0) / 4;
@@ -308,11 +319,7 @@
 +        if ((level_changed || dir_changed) && (s->enable[h] & bit)) {
 +            int level = (s->out[h] & bit) ? 1 : 0;
 +            qemu_set_irq(s->gpios[n], level);
-+            if (level) {
-+                s->in[h] |= bit;
-+            } else {
-+                s->in[h] &= ~bit;
-+            }
++            pad_level(s, n, level);
 +        }
 +        if (dir_changed) {
 +            qemu_set_irq(s->gpios_dir[n], (s->enable[h] & bit) ? 1 : 0);
@@ -331,6 +338,22 @@
 +static void esp32s3_gpio_reset_hold(Object *obj, ResetType type)
 +{
 +    ESP32S3GPIOState *s = ESP32S3_GPIO(obj);
++    /* Every pin the firmware drove is released (esp_restart, a panic, a
++     * watchdog): its direction goes back to input and a level it drove high
++     * is gone, so whoever reads the pins never keeps a stale LED lit, and its
++     * pad reads its starting level again. */
++    for (int n = 0; n < ESP32S3_GPIO_COUNT; n++) {
++        int h = n / 32;
++        uint32_t bit = 1u << (n % 32);
++        if (s->enable[h] & bit) {
++            if (s->out[h] & bit) {
++                qemu_set_irq(s->gpios[n], 0);
++            }
++            qemu_set_irq(s->gpios_dir[n], 0);
++            uint32_t start = h ? (s->reset_in1 & S3_HIGH_MASK) : s->reset_in;
++            s->in[h] = (s->in[h] & ~bit) | (start & bit);
++        }
++    }
 +    s->out[0] = s->out[1] = 0;
 +    s->enable[0] = s->enable[1] = 0;
 +    s->status[0] = s->status[1] = 0;
@@ -575,20 +598,42 @@
     Esp32SensState *s = ESP32_SENS(&(global_s->sens));  
     s->ADC_values[chn] = value;
  }
+--- a/include/hw/timer/esp_systimer.h
++++ b/include/hw/timer/esp_systimer.h
+@@ -76,6 +76,8 @@
+     uint64_t flushed; // Mirror of the internal counter that can be seen by the guest program
+     /* Absolute time, in ns, when value was updated last */
+     int64_t base;
++    /* The part of a tick past base not yet counted, in 1/16 ns (HeyPCB) */
++    int64_t base_rem;
+ } ESPSysTimerCounter;
+ 
+ 
 --- a/hw/timer/esp_systimer.c
 +++ b/hw/timer/esp_systimer.c
-@@ -35,7 +35,13 @@
-     const int64_t elapsed_ns = now - counter->base;
-     const int64_t ticks = (elapsed_ns * (ESP_SYSTIMER_CNT_CLK / 1000000)) / 1000;
+@@ -31,11 +31,21 @@
+  * @brief Update the value of a counter according the QEMU virtual timer.
+  */
+ static void esp_systimer_update_counter(ESPSysTimerCounter *counter) {
+-    const int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+-    const int64_t elapsed_ns = now - counter->base;
+-    const int64_t ticks = (elapsed_ns * (ESP_SYSTIMER_CNT_CLK / 1000000)) / 1000;
++    /* Counted in 1/16 ns, the unit in which one tick of the 16 MHz counter
++     * (62.5 ns) is whole: the base moves by exactly the ticks counted, and
++     * the part of a tick not yet elapsed stays for the next read. Moving the
++     * base to "now" threw up to one tick away on every read, so a firmware
++     * that reads the counter in a loop (millis() in Arduino's loop()) saw its
++     * clock run slow: 1.2 % on an ESP32-S3 fw-probe, 250 ms of millis()
++     * taking 253 ms of the machine's time (HeyPCB, 2026-12-09). */
++    const int64_t per_us = ESP_SYSTIMER_CNT_CLK / 1000000;
++    const int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    const int64_t elapsed = (now - counter->base) * per_us - counter->base_rem;
++    const int64_t ticks = elapsed / 1000;
      counter->value = (counter->value + ticks) & ESP_SYSTIMER_52BIT_MASK;
 -    counter->base = now;
-+    /* Move the base by the whole ticks counted, not to now: the part of a
-+     * tick not yet elapsed stays for the next read. Setting it to now threw
-+     * up to one tick (62.5 ns) away on every read, so a firmware that reads
-+     * the counter in a loop (millis() in Arduino's loop()) saw its clock run
-+     * slow: 1.2 % on an ESP32-S3 fw-probe, 250 ms of millis() taking 253 ms
-+     * of the machine's time (HeyPCB, 2026-12-09). */
-+    counter->base += (ticks * 1000) / (ESP_SYSTIMER_CNT_CLK / 1000000);
++    const int64_t moved = counter->base * per_us + counter->base_rem + ticks * 1000;
++    counter->base = moved / per_us;
++    counter->base_rem = moved % per_us;
  }
  
  
