@@ -1,0 +1,594 @@
+--- a/include/hw/gpio/esp32s3_gpio.h
++++ b/include/hw/gpio/esp32s3_gpio.h
+@@ -1,3 +1,13 @@
++/*
++ * ESP32-S3 GPIO emulation
++ *
++ * Copyright (c) 2023 Espressif Systems (Shanghai) Co. Ltd.
++ * Copyright (c) 2026 HeyPCB (the S3's own register map, 49 pins)
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 or
++ * (at your option) any later version.
++ */
+ #pragma once
+ 
+ #include "hw/sysbus.h"
+@@ -10,13 +20,46 @@
+ #define ESP32S3_GPIO_GET_CLASS(obj) OBJECT_GET_CLASS(ESP32S3GPIOClass, obj, TYPE_ESP32S3_GPIO)
+ #define ESP32S3_GPIO_CLASS(klass)   OBJECT_CLASS_CHECK(ESP32S3GPIOClass, klass, TYPE_ESP32S3_GPIO)
+ 
+-/* Bootstrap options for ESP32-S3 (4-bit) */
+ #define ESP32S3_STRAP_MODE_FLASH_BOOT 0x4   /* SPI Boot */
+ 
++/* GPIO0..GPIO48 (GPIO22..GPIO25 do not exist on the chip); the register
++ * blocks are sized for the 54 pins the S3's register map leaves room for. */
++#define ESP32S3_GPIO_COUNT   49
++#define ESP32S3_GPIO_REGS    54
++#define ESP32S3_GPIO_IN_SIGS 256
++
++/* The S3's own register map (ESP32-S3 TRM, GPIO Matrix registers). The
++ * output, enable, input and status registers sit where the ESP32's do; the
++ * pin, input-select and output-select blocks do not. */
++#define ESP32S3_GPIO_PIN0      0x74
++#define ESP32S3_GPIO_IN_SEL0   0x154
++#define ESP32S3_GPIO_OUT_SEL0  0x554
++
++/* The S3 GPIO is a device of its own, not the ESP32's with another strap:
++ * the named GPIO lists keep the ESP32's names (ESP32_GPIOS, ...), so a
++ * machine wires either one the same way. */
+ typedef struct ESP32S3State {
+-    Esp32GpioState parent;
++    SysBusDevice parent_obj;
++
++    MemoryRegion iomem;
++    qemu_irq irq;
++    uint32_t out[2];
++    uint32_t enable[2];
++    uint32_t in[2];
++    uint32_t status[2];
++    uint32_t strap;
++    uint32_t pin[ESP32S3_GPIO_REGS];
++    uint32_t in_sel[ESP32S3_GPIO_IN_SIGS];
++    uint32_t out_sel[ESP32S3_GPIO_REGS];
++    uint32_t clock_gate;
++    /* Starting input levels (properties), one bit per pin. */
++    uint32_t reset_in;
++    uint32_t reset_in1;
++    qemu_irq gpios[ESP32S3_GPIO_COUNT];
++    qemu_irq gpios_dir[ESP32S3_GPIO_COUNT];
++    qemu_irq gpios_sync[1];
+ } ESP32S3GPIOState;
+ 
+ typedef struct ESP32S3GPIOClass {
+-    Esp32GpioClass parent;
++    SysBusDeviceClass parent;
+ } ESP32S3GPIOClass;
+--- a/hw/gpio/esp32s3_gpio.c
++++ b/hw/gpio/esp32s3_gpio.c
+@@ -2,7 +2,20 @@
+  * ESP32-S3 GPIO emulation
+  *
+  * Copyright (c) 2023 Espressif Systems (Shanghai) Co. Ltd.
++ * Copyright (c) 2026 HeyPCB
+  *
++ * The S3's own GPIO block (ESP32-S3 Technical Reference Manual, chapter
++ * "IO MUX and GPIO Matrix", register summary): GPIO0..GPIO48 as outputs and
++ * inputs, the pins' interrupt types, and the matrix's input and output
++ * selections kept as written. It reports every pin it drives as the ESP32's
++ * block does (the ESP32_GPIOS / ESP32_GPIOS_DIR / ESP32_GPIOS_SYNC lists, and
++ * ESP32_GPIOS_IN to drive one), so a machine wires either the same way.
++ *
++ * Before this, the S3 was the ESP32's GPIO block with the S3's strap: that
++ * block's pin, input-select and output-select registers sit at the ESP32's
++ * offsets (0x88, 0x130, 0x530), which are other registers on the S3, and it
++ * covered 34 pins of the S3's 49.
++ *
+  * This program is free software; you can redistribute it and/or modify
+  * it under the terms of the GNU General Public License version 2 or
+  * (at your option) any later version.
+@@ -19,22 +32,299 @@
+ #include "hw/qdev-properties.h"
+ #include "hw/gpio/esp32s3_gpio.h"
+ 
++#define S3_OUT          0x04
++#define S3_OUT_W1TS     0x08
++#define S3_OUT_W1TC     0x0C
++#define S3_OUT1         0x10
++#define S3_OUT1_W1TS    0x14
++#define S3_OUT1_W1TC    0x18
++#define S3_ENABLE       0x20
++#define S3_ENABLE_W1TS  0x24
++#define S3_ENABLE_W1TC  0x28
++#define S3_ENABLE1      0x2C
++#define S3_ENABLE1_W1TS 0x30
++#define S3_ENABLE1_W1TC 0x34
++#define S3_STRAP        0x38
++#define S3_IN           0x3C
++#define S3_IN1          0x40
++#define S3_STATUS       0x44
++#define S3_STATUS_W1TS  0x48
++#define S3_STATUS_W1TC  0x4C
++#define S3_STATUS1      0x50
++#define S3_STATUS1_W1TS 0x54
++#define S3_STATUS1_W1TC 0x58
++#define S3_PCPU_INT     0x5C
++#define S3_PCPU_NMI_INT 0x60
++#define S3_CPUSDIO_INT  0x64
++#define S3_PCPU_INT1    0x68
++#define S3_PCPU_NMI_INT1 0x6C
++#define S3_CPUSDIO_INT1 0x70
++#define S3_STATUS_NEXT  0x14C
++#define S3_STATUS_NEXT1 0x150
++#define S3_CLOCK_GATE   0x62C
++#define S3_DATE         0x6FC
+ 
++/* GPIO1's registers hold GPIO32..GPIO53: 22 bits. */
++#define S3_HIGH_MASK    0x3fffff
++
++/* A pin's interrupt type (bits 7..9) and enable (bits 13..17; bit 13 is
++ * the CPU interrupt, bit 14 the CPU's NMI, as the S3's gpio_ll names them). */
++#define PIN_INT_TYPE(v)  (((v) >> 7) & 7)
++#define PIN_INT_ENA(v)   (((v) >> 13) & 0x1f)
++
++static int level_of(ESP32S3GPIOState *s, int n)
++{
++    return (s->in[n / 32] >> (n % 32)) & 1;
++}
++
++static bool triggers(int type, int old, int val)
++{
++    switch (type) {
++    case 1: return val > old;   /* rising edge */
++    case 2: return val < old;   /* falling edge */
++    case 3: return val != old;  /* any edge */
++    case 4: return val == 0;    /* low level */
++    case 5: return val == 1;    /* high level */
++    }
++    return false;
++}
++
++/* The CPU's view: the status bits whose pin has its CPU interrupt enabled. */
++static uint32_t cpu_int(ESP32S3GPIOState *s, int half, int bit)
++{
++    uint32_t r = 0;
++    for (int i = 0; i < 32; i++) {
++        int n = half * 32 + i;
++        if (n < ESP32S3_GPIO_REGS && (s->status[half] & (1u << i)) && (PIN_INT_ENA(s->pin[n]) & bit)) {
++            r |= 1u << i;
++        }
++    }
++    return r;
++}
++
++static void update_irq(ESP32S3GPIOState *s)
++{
++    qemu_set_irq(s->irq, (cpu_int(s, 0, 3) | cpu_int(s, 1, 3)) != 0);
++}
++
++/* A level-type interrupt whose pin still holds its level stays raised. */
++static void relatch_levels(ESP32S3GPIOState *s)
++{
++    for (int n = 0; n < ESP32S3_GPIO_COUNT; n++) {
++        int type = PIN_INT_TYPE(s->pin[n]);
++        if ((type == 4 || type == 5) && PIN_INT_ENA(s->pin[n]) && triggers(type, level_of(s, n), level_of(s, n))) {
++            s->status[n / 32] |= 1u << (n % 32);
++        }
++    }
++}
++
++/* An input pin driven from outside (a button, a switch). */
++static void set_gpio(void *opaque, int n, int val)
++{
++    ESP32S3GPIOState *s = ESP32S3_GPIO(opaque);
++    if (n < 0 || n >= ESP32S3_GPIO_COUNT) {
++        return;
++    }
++    val = val ? 1 : 0;
++    int old = level_of(s, n);
++    if (val) {
++        s->in[n / 32] |= 1u << (n % 32);
++    } else {
++        s->in[n / 32] &= ~(1u << (n % 32));
++    }
++    if (PIN_INT_ENA(s->pin[n]) && triggers(PIN_INT_TYPE(s->pin[n]), old, val)) {
++        s->status[n / 32] |= 1u << (n % 32);
++        update_irq(s);
++    }
++}
++
++static uint64_t esp32s3_gpio_read(void *opaque, hwaddr addr, unsigned int size)
++{
++    ESP32S3GPIOState *s = ESP32S3_GPIO(opaque);
++
++    switch (addr) {
++    case S3_OUT:
++        return s->out[0];
++    case S3_OUT1:
++        return s->out[1];
++    case S3_ENABLE:
++        return s->enable[0];
++    case S3_ENABLE1:
++        return s->enable[1];
++    case S3_STRAP:
++        return s->strap;
++    case S3_IN:
++        qemu_set_irq(s->gpios_sync[0], -1); /* ask whoever drives the pins to bring them up to date */
++        return s->in[0];
++    case S3_IN1:
++        qemu_set_irq(s->gpios_sync[0], -1);
++        return s->in[1];
++    case S3_STATUS:
++        return s->status[0];
++    case S3_STATUS1:
++        return s->status[1];
++    case S3_PCPU_INT:
++    case S3_CPUSDIO_INT:
++        return cpu_int(s, 0, 1);
++    case S3_PCPU_NMI_INT:
++        return cpu_int(s, 0, 2);
++    case S3_PCPU_INT1:
++    case S3_CPUSDIO_INT1:
++        return cpu_int(s, 1, 1);
++    case S3_PCPU_NMI_INT1:
++        return cpu_int(s, 1, 2);
++    case S3_STATUS_NEXT:
++        return s->status[0];
++    case S3_STATUS_NEXT1:
++        return s->status[1];
++    case S3_CLOCK_GATE:
++        return s->clock_gate;
++    case S3_DATE:
++        return 0x1907040;
++    }
++    if (addr >= ESP32S3_GPIO_PIN0 && addr < ESP32S3_GPIO_PIN0 + 4 * ESP32S3_GPIO_REGS) {
++        return s->pin[(addr - ESP32S3_GPIO_PIN0) / 4];
++    }
++    if (addr >= ESP32S3_GPIO_IN_SEL0 && addr < ESP32S3_GPIO_IN_SEL0 + 4 * ESP32S3_GPIO_IN_SIGS) {
++        return s->in_sel[(addr - ESP32S3_GPIO_IN_SEL0) / 4];
++    }
++    if (addr >= ESP32S3_GPIO_OUT_SEL0 && addr < ESP32S3_GPIO_OUT_SEL0 + 4 * ESP32S3_GPIO_REGS) {
++        return s->out_sel[(addr - ESP32S3_GPIO_OUT_SEL0) / 4];
++    }
++    return 0;
++}
++
++static void esp32s3_gpio_write(void *opaque, hwaddr addr, uint64_t value, unsigned int size)
++{
++    ESP32S3GPIOState *s = ESP32S3_GPIO(opaque);
++    uint32_t old_out[2] = { s->out[0], s->out[1] };
++    uint32_t old_en[2] = { s->enable[0], s->enable[1] };
++    uint32_t v = (uint32_t)value;
++
++    switch (addr) {
++    case S3_OUT:          s->out[0] = v; break;
++    case S3_OUT_W1TS:     s->out[0] |= v; break;
++    case S3_OUT_W1TC:     s->out[0] &= ~v; break;
++    case S3_OUT1:         s->out[1] = v & S3_HIGH_MASK; break;
++    case S3_OUT1_W1TS:    s->out[1] |= v & S3_HIGH_MASK; break;
++    case S3_OUT1_W1TC:    s->out[1] &= ~v; break;
++    case S3_ENABLE:       s->enable[0] = v; break;
++    case S3_ENABLE_W1TS:  s->enable[0] |= v; break;
++    case S3_ENABLE_W1TC:  s->enable[0] &= ~v; break;
++    case S3_ENABLE1:      s->enable[1] = v & S3_HIGH_MASK; break;
++    case S3_ENABLE1_W1TS: s->enable[1] |= v & S3_HIGH_MASK; break;
++    case S3_ENABLE1_W1TC: s->enable[1] &= ~v; break;
++    case S3_STRAP:        s->strap = v; break;
++    case S3_STATUS:       s->status[0] = v; update_irq(s); break;
++    case S3_STATUS_W1TS:  s->status[0] |= v; update_irq(s); break;
++    case S3_STATUS_W1TC:  s->status[0] &= ~v; relatch_levels(s); update_irq(s); break;
++    case S3_STATUS1:      s->status[1] = v & S3_HIGH_MASK; update_irq(s); break;
++    case S3_STATUS1_W1TS: s->status[1] |= v & S3_HIGH_MASK; update_irq(s); break;
++    case S3_STATUS1_W1TC: s->status[1] &= ~v; relatch_levels(s); update_irq(s); break;
++    case S3_CLOCK_GATE:   s->clock_gate = v; break;
++    default:
++        if (addr >= ESP32S3_GPIO_PIN0 && addr < ESP32S3_GPIO_PIN0 + 4 * ESP32S3_GPIO_REGS) {
++            s->pin[(addr - ESP32S3_GPIO_PIN0) / 4] = v;
++            update_irq(s);
++        } else if (addr >= ESP32S3_GPIO_IN_SEL0 && addr < ESP32S3_GPIO_IN_SEL0 + 4 * ESP32S3_GPIO_IN_SIGS) {
++            int n = (addr - ESP32S3_GPIO_IN_SEL0) / 4;
++            s->in_sel[n] = v;
++            qemu_set_irq(s->gpios_sync[0], 0x1000 | n); /* an input selection changed */
++        } else if (addr >= ESP32S3_GPIO_OUT_SEL0 && addr < ESP32S3_GPIO_OUT_SEL0 + 4 * ESP32S3_GPIO_REGS) {
++            int n = (addr - ESP32S3_GPIO_OUT_SEL0) / 4;
++            s->out_sel[n] = v;
++            qemu_set_irq(s->gpios_sync[0], 0x2000 | n); /* an output selection changed */
++        }
++        break;
++    }
++
++    /* Every pin whose driven level or direction changed, reported as the
++     * ESP32's block reports it: an enabled output's level, read back on IN as
++     * the pad would show it, and each direction change. */
++    for (int n = 0; n < ESP32S3_GPIO_COUNT; n++) {
++        int h = n / 32;
++        uint32_t bit = 1u << (n % 32);
++        bool level_changed = (s->out[h] ^ old_out[h]) & bit;
++        bool dir_changed = (s->enable[h] ^ old_en[h]) & bit;
++        if ((level_changed || dir_changed) && (s->enable[h] & bit)) {
++            int level = (s->out[h] & bit) ? 1 : 0;
++            qemu_set_irq(s->gpios[n], level);
++            if (level) {
++                s->in[h] |= bit;
++            } else {
++                s->in[h] &= ~bit;
++            }
++        }
++        if (dir_changed) {
++            qemu_set_irq(s->gpios_dir[n], (s->enable[h] & bit) ? 1 : 0);
++        }
++    }
++}
++
++static const MemoryRegionOps esp32s3_gpio_ops = {
++    .read = esp32s3_gpio_read,
++    .write = esp32s3_gpio_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 4,
++    .valid.max_access_size = 4,
++};
++
++static void esp32s3_gpio_reset_hold(Object *obj, ResetType type)
++{
++    ESP32S3GPIOState *s = ESP32S3_GPIO(obj);
++    s->out[0] = s->out[1] = 0;
++    s->enable[0] = s->enable[1] = 0;
++    s->status[0] = s->status[1] = 0;
++    memset(s->pin, 0, sizeof(s->pin));
++    memset(s->out_sel, 0, sizeof(s->out_sel));
++    memset(s->in_sel, 0, sizeof(s->in_sel));
++    s->clock_gate = 1;
++}
++
++static void esp32s3_gpio_realize(DeviceState *dev, Error **errp)
++{
++    ESP32S3GPIOState *s = ESP32S3_GPIO(dev);
++    s->in[0] = s->reset_in;
++    s->in[1] = s->reset_in1 & S3_HIGH_MASK;
++}
++
+ static void esp32s3_gpio_init(Object *obj)
+ {
+-    /* Set the default value for the property */
+-    object_property_set_int(obj, "strap_mode", ESP32S3_STRAP_MODE_FLASH_BOOT, &error_fatal);
++    ESP32S3GPIOState *s = ESP32S3_GPIO(obj);
++    SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
++
++    memory_region_init_io(&s->iomem, obj, &esp32s3_gpio_ops, s, TYPE_ESP32S3_GPIO, 0x1000);
++    sysbus_init_mmio(sbd, &s->iomem);
++    sysbus_init_irq(sbd, &s->irq);
++    qdev_init_gpio_out_named(DEVICE(s), s->gpios, ESP32_GPIOS, ESP32S3_GPIO_COUNT);
++    qdev_init_gpio_out_named(DEVICE(s), s->gpios_dir, ESP32_GPIOS_DIR, ESP32S3_GPIO_COUNT);
++    qdev_init_gpio_out_named(DEVICE(s), s->gpios_sync, ESP32_GPIOS_SYNC, 1);
++    qdev_init_gpio_in_named(DEVICE(s), set_gpio, ESP32_GPIOS_IN, ESP32S3_GPIO_COUNT);
+ }
+ 
+-/* If we need to override any function from the parent (reset, realize, ...), it shall be done
+- * in this class_init function */
++static Property esp32s3_gpio_properties[] = {
++    DEFINE_PROP_UINT32("strap_mode", ESP32S3GPIOState, strap, ESP32S3_STRAP_MODE_FLASH_BOOT),
++    /* Input levels the pins start with, one bit per pin (GPIO0-31, then
++     * GPIO32-48), for running without anything driving them. GPIO0 idles
++     * high, as its strapping pull-up holds it on a board. */
++    DEFINE_PROP_UINT32("gpio_in", ESP32S3GPIOState, reset_in, 0x1),
++    DEFINE_PROP_UINT32("gpio_in1", ESP32S3GPIOState, reset_in1, 0),
++    DEFINE_PROP_END_OF_LIST(),
++};
++
+ static void esp32s3_gpio_class_init(ObjectClass *klass, void *data)
+ {
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    ResettableClass *rc = RESETTABLE_CLASS(klass);
++
++    rc->phases.hold = esp32s3_gpio_reset_hold;
++    dc->realize = esp32s3_gpio_realize;
++    device_class_set_props(dc, esp32s3_gpio_properties);
+ }
+ 
+ static const TypeInfo esp32s3_gpio_info = {
+     .name = TYPE_ESP32S3_GPIO,
+-    .parent = TYPE_ESP32_GPIO,
++    .parent = TYPE_SYS_BUS_DEVICE,
+     .instance_size = sizeof(ESP32S3GPIOState),
+     .instance_init = esp32s3_gpio_init,
+     .class_init = esp32s3_gpio_class_init,
+--- a/hw/xtensa/esp32s3.c
++++ b/hw/xtensa/esp32s3.c
+@@ -61,6 +61,7 @@
+ #include "hw/timer/esp32s3_timg.h"
+ #include "hw/timer/esp32s3_systimer.h"
+ #include "hw/gpio/esp32s3_gpio.h"
++#include "hw/i2c/esp32_i2c.h"
+ #include "hw/misc/esp32s3_xts_aes.h"
+ #include "hw/misc/esp32s3_pms.h"
+ #include "hw/net/can/esp32s3_twai.h"
+@@ -150,6 +151,8 @@
+ 
+     ESP32C3UsbJtagState jtag;
+     ESPRgbState rgb;
++    /* esp32s3-picsimlab only: I2C0 and I2C1 (the S3's I2C is the C3's). */
++    Esp32I2CState i2c[2];
+ 
+     MemoryRegion iomem;
+     DWCSDMMCState sdmmc;
+@@ -318,9 +321,60 @@
+ 
+     Esp32s3SocState esp32s3;
+     DeviceState *flash_dev;
++    /* esp32s3-picsimlab: the pins, I2C and UART reported through PICSimLab's
++     * callbacks (esp32_picsimlab.c's), as the esp32-picsimlab machine does. */
++    bool picsimlab;
+ };
+ #define TYPE_ESP32S3_MACHINE MACHINE_TYPE_NAME("esp32s3")
++#define TYPE_ESP32S3_PICSIMLAB_MACHINE MACHINE_TYPE_NAME("esp32s3-picsimlab")
+ 
++/* ---- esp32s3-picsimlab: PICSimLab's callbacks, shared with esp32_picsimlab.c ---- */
++extern void (*picsimlab_write_pin)(int pin, int value);
++extern void (*picsimlab_dir_pin)(int pin, int value);
++const short int *qemu_picsimlab_pinmap(void);
++qemu_irq *qemu_picsimlab_pin_irqs(void);
++
++static void s3_pout_irq_handler(void *opaque, int n, int level)
++{
++    picsimlab_write_pin(n, level);
++}
++
++static void s3_pdir_irq_handler(void *opaque, int n, int dir)
++{
++    picsimlab_dir_pin(n, dir);
++}
++
++static void s3_psync_irq_handler(void *opaque, int n, int dir)
++{
++    picsimlab_dir_pin(-1, dir);
++}
++
++/* Board pin n (1..pinmap[0]) is GPIO pinmap[n]: its output and direction go
++ * to the callbacks by board pin, and qemu_picsimlab_set_pin(n) drives it. */
++static void esp32s3_picsimlab_wire_pins(Esp32s3SocState *ss)
++{
++    const short int *pinmap = qemu_picsimlab_pinmap();
++    qemu_irq *pin_irq = qemu_picsimlab_pin_irqs();
++    qemu_irq *psync = qemu_allocate_irqs(s3_psync_irq_handler, NULL, 1);
++
++    qdev_connect_gpio_out_named(DEVICE(&ss->gpio), ESP32_GPIOS_SYNC, 0, psync[0]);
++    if (!pinmap) {
++        return;
++    }
++    int count = pinmap[0] < 99 ? pinmap[0] : 99; /* pin_irq has 100 entries */
++    qemu_irq *pdir = qemu_allocate_irqs(s3_pdir_irq_handler, NULL, count + 1);
++    qemu_irq *pout = qemu_allocate_irqs(s3_pout_irq_handler, NULL, count + 1);
++    for (int pin = 1; pin <= count; pin++) {
++        int gpio = pinmap[pin];
++        if (gpio < 0 || gpio >= ESP32S3_GPIO_COUNT) {
++            continue;
++        }
++        qdev_connect_gpio_out_named(DEVICE(&ss->gpio), ESP32_GPIOS, gpio, pout[pin]);
++        qdev_connect_gpio_out_named(DEVICE(&ss->gpio), ESP32_GPIOS_DIR, gpio, pdir[pin]);
++        pin_irq[pin] = qdev_get_gpio_in_named(DEVICE(&ss->gpio), ESP32_GPIOS_IN, gpio);
++    }
++}
++
+ static void esp32s3_init_openeth(Esp32s3SocState *ms)
+ {
+     MemoryRegion* mr = NULL;
+@@ -657,6 +711,14 @@
+     object_initialize_child(OBJECT(ss), "timg1", &ss->timg[1], TYPE_ESP32S3_TIMG);
+     object_initialize_child(OBJECT(ss), "systimer", &ss->systimer, TYPE_ESP32S3_SYSTIMER);
+     object_initialize_child(OBJECT(ss), "rgb", &ss->rgb, TYPE_ESP_RGB);
++    if (ms->picsimlab) {
++        for (int i = 0; i < 2; i++) {
++            char name[8];
++            snprintf(name, sizeof(name), "i2c%d", i);
++            object_initialize_child(OBJECT(ss), name, &ss->i2c[i], TYPE_ESP32_I2C);
++            ss->i2c[i].model = I2C_MODEL_ESP32C3;
++        }
++    }
+ 
+     DeviceState* intmatrix_dev = DEVICE(&ss->intmatrix);
+     {
+@@ -773,8 +835,27 @@
+         sysbus_realize(SYS_BUS_DEVICE(&ss->gpio), &error_fatal);
+         MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 0);
+         memory_region_add_subregion_overlap(sys_mem, DR_REG_GPIO_BASE, mr, 0);
++        if (ms->picsimlab) {
++            sysbus_connect_irq(SYS_BUS_DEVICE(&ss->gpio), 0,
++                               qdev_get_gpio_in(intmatrix_dev, ETS_GPIO_INTR_SOURCE));
++            esp32s3_picsimlab_wire_pins(ss);
++        }
+     }
+ 
++    /* I2C0 and I2C1 (esp32s3-picsimlab): each bus answered by PICSimLab's
++     * picsimlab_i2c device, id 0 and 1, as on the esp32-picsimlab machine. */
++    if (ms->picsimlab) {
++        const hwaddr i2c_base[] = { DR_REG_I2C_EXT_BASE, DR_REG_I2C1_EXT_BASE };
++        for (int i = 0; i < 2; i++) {
++            qdev_realize(DEVICE(&ss->i2c[i]), &ss->periph_bus, &error_fatal);
++            esp32s3_soc_add_periph_device(sys_mem, &ss->i2c[i], i2c_base[i]);
++            sysbus_connect_irq(SYS_BUS_DEVICE(&ss->i2c[i]), 0,
++                               qdev_get_gpio_in(intmatrix_dev, ETS_I2C_EXT0_INTR_SOURCE + i));
++            I2CBus *bus = I2C_BUS(qdev_get_child_bus(DEVICE(&ss->i2c[i]), "i2c"));
++            i2c_slave_create_simple(bus, "picsimlab_i2c", i);
++        }
++    }
++
+     {
+         qdev_realize(DEVICE(&ss->rng), &ss->periph_bus, &error_fatal);
+         esp32s3_soc_add_periph_device(sys_mem, &ss->rng, ESP32S3_RNG_BASE);
+@@ -993,9 +1074,31 @@
+     .class_init = esp32s3_machine_class_init,
+ };
+ 
++static void esp32s3_picsimlab_machine_init(MachineState *machine)
++{
++    ESP32S3_MACHINE(machine)->picsimlab = true;
++    esp32s3_machine_init(machine);
++}
++
++/* The same machine, its pins, I2C and UART reported through PICSimLab's
++ * callbacks (qemu_picsimlab_register_callbacks) instead of nowhere. */
++static void esp32s3_picsimlab_machine_class_init(ObjectClass *oc, void *data)
++{
++    MachineClass *mc = MACHINE_CLASS(oc);
++    mc->desc = "Espressif ESP32S3 machine (picsimlab)";
++    mc->init = esp32s3_picsimlab_machine_init;
++}
++
++static const TypeInfo esp32s3_picsimlab_info = {
++    .name = TYPE_ESP32S3_PICSIMLAB_MACHINE,
++    .parent = TYPE_ESP32S3_MACHINE,
++    .class_init = esp32s3_picsimlab_machine_class_init,
++};
++
+ static void esp32s3_machine_type_init(void)
+ {
+     type_register_static(&esp32s3_info);
++    type_register_static(&esp32s3_picsimlab_info);
+ }
+ 
+ type_init(esp32s3_machine_type_init);
+--- a/hw/xtensa/esp32_picsimlab.c
++++ b/hw/xtensa/esp32_picsimlab.c
+@@ -217,6 +217,15 @@
+ uint8_t (*picsimlab_spi_event)(const uint8_t id, const uint16_t event) = place_holder3;
+ void (*picsimlab_uart_tx_event)(const uint8_t id, const uint8_t value) = place_holder4;
+ static const short int * pinmap = NULL;
++
++/* The board's pin map and the pins' inputs, for the other machine in this
++ * library that reports through these same callbacks (esp32s3-picsimlab in
++ * esp32s3.c): qemu_picsimlab_set_pin drives pin_irq[pin] whichever machine
++ * filled it. */
++const short int *qemu_picsimlab_pinmap(void);
++qemu_irq *qemu_picsimlab_pin_irqs(void);
++const short int *qemu_picsimlab_pinmap(void) { return pinmap; }
++qemu_irq *qemu_picsimlab_pin_irqs(void) { return pin_irq; }
+ void (*picsimlab_rmt_event)(const uint8_t channel, const uint32_t config0, const uint32_t value) = place_holder5;
+ 
+ void qemu_picsimlab_register_callbacks(void * arg)
+@@ -248,6 +257,9 @@
+ void qemu_picsimlab_set_apin(int chn,int value)
+ {
+    BQL_LOCK_GUARD(); 
++   if (!global_s) {
++      return; /* another machine (esp32s3-picsimlab) runs: no ESP32 SENS block to set */
++   }
+    Esp32SensState *s = ESP32_SENS(&(global_s->sens));  
+    s->ADC_values[chn] = value;
+ }
+--- a/hw/timer/esp_systimer.c
++++ b/hw/timer/esp_systimer.c
+@@ -35,7 +35,13 @@
+     const int64_t elapsed_ns = now - counter->base;
+     const int64_t ticks = (elapsed_ns * (ESP_SYSTIMER_CNT_CLK / 1000000)) / 1000;
+     counter->value = (counter->value + ticks) & ESP_SYSTIMER_52BIT_MASK;
+-    counter->base = now;
++    /* Move the base by the whole ticks counted, not to now: the part of a
++     * tick not yet elapsed stays for the next read. Setting it to now threw
++     * up to one tick (62.5 ns) away on every read, so a firmware that reads
++     * the counter in a loop (millis() in Arduino's loop()) saw its clock run
++     * slow: 1.2 % on an ESP32-S3 fw-probe, 250 ms of millis() taking 253 ms
++     * of the machine's time (HeyPCB, 2026-12-09). */
++    counter->base += (ticks * 1000) / (ESP_SYSTIMER_CNT_CLK / 1000000);
+ }
+ 
+ 

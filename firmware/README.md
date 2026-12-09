@@ -13,11 +13,13 @@ for every chip here:
 |---|---|---|---|---|---|
 | esp32c3-qemu | `esp32c3-fw-probe.flash.bin.gz` | `esp32-c3-devkitm-1`, 4 MB DIO | GPIO8 | GPIO9 | UART0 (TX GPIO21) |
 | esp32-qemu | `esp32-fw-probe.flash.bin.gz` | `esp32dev`, 4 MB DIO | GPIO2 | GPIO0 | UART0 (TX GPIO1) |
+| esp32s3-qemu | `esp32s3-fw-probe.flash.bin.gz` | `esp32-s3-devkitc-1`, 8 MB DIO, USB CDC off on boot | GPIO2 | GPIO0 | UART0 (TX GPIO43) |
 | esp8266-emu | `esp8266-fw-probe.flash.bin.gz` | `d1_mini` (ESP-12), 4 MB DIO | GPIO2 | GPIO0 | UART0 (TX GPIO1) |
 
 Each `.flash.bin.gz` is the full flash image the simulator boots (bootloader,
-partition table, `boot_app0.bin`, the app, 0xFF between, padded to 4 MB), as
-`esptool merge-bin --pad-to-size 4MB` lays it out, gzipped with `-9 -n` — for the ESP32s.
+partition table, `boot_app0.bin`, the app, 0xFF between, padded to 4 MB, or
+the S3 DevKitC-1's 8 MB), as `esptool merge-bin --pad-to-size` lays it out,
+gzipped with `-9 -n` — for the ESP32s.
 The ESP8266's is Arduino-ESP8266's own `firmware.bin` (eboot, then the app, from
 0x0), which the emulator boots as it is; the flash size comes from its header.
 `SHA256SUMS` holds the sha256 of each unzipped image.
@@ -27,10 +29,18 @@ The ESP8266's is Arduino-ESP8266's own `firmware.bin` (eboot, then the app, from
     firmware/build.sh
 
 builds them all in a container (`firmware/Dockerfile`: Ubuntu 24.04 by digest,
-PlatformIO 6.1.18, `platformio/espressif32@8.0.0`, Arduino-ESP32 3.3.x;
-`platformio/espressif8266@4.2.1`, Arduino-ESP8266 3.1.2), at
-neutral paths, and rewrites the `.gz` files and `SHA256SUMS`. The package
-versions PlatformIO resolved are in `PACKAGES.txt`.
+PlatformIO 6.1.18, `platformio/espressif32@8.0.0` with its Arduino core pinned
+at 4.30312.261024 (Arduino-ESP32 3.3.12); `platformio/espressif8266@4.2.1`,
+Arduino-ESP8266 3.1.2), at neutral paths, and rewrites the `.gz` files and
+`SHA256SUMS`. The package versions PlatformIO resolved are in `PACKAGES.txt`.
+
+**A rebuild on another day gives other bytes.** Each ESP32 image's app
+descriptor carries the compile date and time (and a hash over the image), so
+the same source and packages rebuilt on 2026-12-09 differed from the
+2026-11-02 images in 74 bytes (the C3's). The ESP32-S3's image was added on
+2026-12-09 from that build; the other three were left as they were published.
+The Arduino core is pinned because espressif32 8.0.0 asks for `~4.30312.0`,
+which had come to resolve 4.30312.261116 by then.
 
 ## Licences of what the prebuilt images contain
 
