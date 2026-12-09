@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && /pio/bin/pip install --no-cache-dir "platformio==${PLATFORMIO_VERSION}"
 COPY fw-probe /fw/fw-probe
 WORKDIR /fw/fw-probe
-RUN /pio/bin/pio run -e esp32c3 -e esp32 -e esp32s3 -e esp8266
+RUN /pio/bin/pio run -e esp32c3 -e esp32 -e esp32s3 -e esp32s3-n8r8 -e esp8266
 # Merge each chip's pieces into one flash image the size the machine models:
 # the bootloader at 0x0 on the C3 and S3 and 0x1000 on the classic ESP32, the
 # partition table at 0x8000, Arduino's boot_app0.bin at 0xe000, the app at
@@ -29,7 +29,7 @@ RUN set -e; mkdir /out; \
     B=/pio-core/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin; \
     ESPTOOL="/pio/bin/python /pio-core/packages/tool-esptool/esptool.py"; \
     [ -f /pio-core/packages/tool-esptool/esptool.py ] || ESPTOOL="/pio-core/packages/tool-esptool/esptool"; \
-    for env in esp32c3:esp32c3:0x0:4MB esp32:esp32:0x1000:4MB esp32s3:esp32s3:0x0:8MB; do \
+    for env in esp32c3:esp32c3:0x0:4MB esp32:esp32:0x1000:4MB esp32s3:esp32s3:0x0:8MB esp32s3-n8r8:esp32s3:0x0:8MB; do \
       e=${env%%:*}; rest=${env#*:}; chip=${rest%%:*}; rest=${rest#*:}; boot=${rest%%:*}; size=${rest#*:}; d=.pio/build/$e; \
       $ESPTOOL --chip $chip merge-bin -o /out/$e-fw-probe.flash.bin --pad-to-size $size \
         --flash-mode dio --flash-size $size \
@@ -41,7 +41,7 @@ RUN set -e; mkdir /out; \
     ls -la /out
 # What PlatformIO resolved, for the record (firmware/PACKAGES.txt).
 RUN /pio/bin/pio --version > /out/PACKAGES.txt \
-    && /pio/bin/pio pkg list -e esp32c3 -e esp32 -e esp32s3 -e esp8266 >> /out/PACKAGES.txt
+    && /pio/bin/pio pkg list -e esp32c3 -e esp32 -e esp32s3 -e esp32s3-n8r8 -e esp8266 >> /out/PACKAGES.txt
 
 FROM scratch
 COPY --from=build /out/ /

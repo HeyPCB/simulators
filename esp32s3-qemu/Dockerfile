@@ -67,7 +67,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && groupadd --system --gid 10001 sim \
     && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin sim
 COPY --from=build /opt/heypcb-esp32s3 /opt/heypcb-esp32s3
-ARG VERSION=1.0.0
+ARG VERSION=1.0.1
 ARG REVISION=unknown
 ARG QEMU_FORK_COMMIT=bdd57eb5ca77b5e63cbf1b260b42bd030d1934e2
 LABEL org.opencontainers.image.title="esp32s3-qemu" \

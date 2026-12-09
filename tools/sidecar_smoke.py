@@ -49,6 +49,8 @@ def main() -> int:
     ap.add_argument("--led", type=int, required=True)
     ap.add_argument("--button", type=int, required=True)
     ap.add_argument("--uart", type=int, default=0)
+    ap.add_argument("--extra", action="append", default=[],
+                    help="a word the sidecar takes after the flash (esp32s3-qemu: octal-psram-8m); repeatable")
     ap.add_argument("--wall-timeout", type=float, default=900.0)
     a = ap.parse_args()
 
@@ -64,7 +66,7 @@ def main() -> int:
                "-v", f"{work}:/work"]
         if a.platform:
             cmd += ["--platform", a.platform]
-        cmd += [a.image, f"{a.dir}/{a.lib}", a.dir, "/work/flash.bin"]
+        cmd += [a.image, f"{a.dir}/{a.lib}", a.dir, "/work/flash.bin", *a.extra]
         return run(cmd, a)
     finally:
         shutil.rmtree(work, ignore_errors=True)

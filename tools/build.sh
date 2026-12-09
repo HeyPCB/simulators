@@ -57,6 +57,17 @@ for p in $(echo "$PLATFORMS" | tr ',' ' '); do
     python3 tools/sidecar_smoke.py --image "$SMOKE_IMG" --platform "$p" \
       --dir "$SMOKE_DIR" --exe "$SMOKE_EXE" --lib "$SMOKE_LIB" --flash "$SMOKE_FLASH" \
       --mcu "$SMOKE_MCU" --led "$SMOKE_LED" --button "$SMOKE_BUTTON"
+    # A second build of the same probe, when the image lists one (esp32s3-qemu:
+    # QIO flash with octal PSRAM, an N8R8 module's build), with the words the
+    # sidecar takes after its flash.
+    if [ -n "${SMOKE2_FLASH:-}" ]; then
+      echo "== smoke $SMOKE_IMG on $p: $SMOKE2_FLASH ${SMOKE2_EXTRA:-}"
+      # shellcheck disable=SC2046 # one --extra per word
+      python3 tools/sidecar_smoke.py --image "$SMOKE_IMG" --platform "$p" \
+        --dir "$SMOKE_DIR" --exe "$SMOKE_EXE" --lib "$SMOKE_LIB" --flash "$SMOKE2_FLASH" \
+        --mcu "$SMOKE_MCU" --led "$SMOKE_LED" --button "$SMOKE_BUTTON" \
+        $(for w in ${SMOKE2_EXTRA:-}; do printf -- '--extra %s ' "$w"; done)
+    fi
   fi
 done
 if [ -n "$SAVE" ]; then

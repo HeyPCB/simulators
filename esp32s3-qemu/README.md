@@ -13,10 +13,10 @@ protocol on stdin/stdout, line for line, so one client drives all three.
 
 | | |
 |---|---|
-| Simulates | ESP32-S3, a 2/4/8/16 MB DIO flash image (bootloader at 0x0); 8 MB of octal PSRAM on request |
+| Simulates | ESP32-S3, a 4/8/16 MB flash image (bootloader at 0x0), DIO, or QIO with 8 MB of octal PSRAM on request (a 2 MB image gets a Winbond `w25x16`, whose dummy counts the S3's SPI1 does not send: not supported) |
 | Upstream | lcgamboa/qemu, branch `picsimlab-esp32`, commit [`bdd57eb5ca77b5e63cbf1b260b42bd030d1934e2`](https://github.com/lcgamboa/qemu/tree/bdd57eb5ca77b5e63cbf1b260b42bd030d1934e2), codeload tarball sha256 `863ed0145f08504611fa24b3d8cc8a6ef901f1c7c0d7fda6fd3b2a20543b29a6`, plus `esp32s3-picsimlab.patch` |
 | Base | `ubuntu:24.04@sha256:224a1869083a311ef3f13648a154ba79832fbef6364d31493642ca03082da254` |
-| Tags | `1.0.1` (and `1.0.0`, without the flash fixes), `bdd57eb5ca77` |
+| Tags | `1.0.1` (and `1.0.0`, without the flash fixes); `bdd57eb5ca77` names the newest build from that commit and moves with each version, so pin a version or a digest |
 | Platforms | linux/amd64, linux/arm64 |
 | Files | `/opt/heypcb-esp32s3/`: `heypcb-esp32s3-sidecar`, `libqemu-xtensa.so`, `esp32s3_rev0_rom.bin`, `COPYING`, `LICENSE`, `SOURCE.txt`, `sidecar.c`, `esp32s3-picsimlab.patch` |
 | User | `10001:10001` (`sim`) |
