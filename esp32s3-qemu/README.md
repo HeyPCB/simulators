@@ -16,14 +16,14 @@ protocol on stdin/stdout, line for line, so one client drives all three.
 | Simulates | ESP32-S3, a 2/4/8/16 MB DIO flash image (bootloader at 0x0); 8 MB of octal PSRAM on request |
 | Upstream | lcgamboa/qemu, branch `picsimlab-esp32`, commit [`bdd57eb5ca77b5e63cbf1b260b42bd030d1934e2`](https://github.com/lcgamboa/qemu/tree/bdd57eb5ca77b5e63cbf1b260b42bd030d1934e2), codeload tarball sha256 `863ed0145f08504611fa24b3d8cc8a6ef901f1c7c0d7fda6fd3b2a20543b29a6`, plus `esp32s3-picsimlab.patch` |
 | Base | `ubuntu:24.04@sha256:224a1869083a311ef3f13648a154ba79832fbef6364d31493642ca03082da254` |
-| Tags | `1.0.0`, `bdd57eb5ca77` |
+| Tags | `1.0.1` (and `1.0.0`, without the flash fixes), `bdd57eb5ca77` |
 | Platforms | linux/amd64, linux/arm64 |
 | Files | `/opt/heypcb-esp32s3/`: `heypcb-esp32s3-sidecar`, `libqemu-xtensa.so`, `esp32s3_rev0_rom.bin`, `COPYING`, `LICENSE`, `SOURCE.txt`, `sidecar.c`, `esp32s3-picsimlab.patch` |
 | User | `10001:10001` (`sim`) |
 
 ## Run it
 
-    docker run --rm -i --network none -v "$PWD:/work" ghcr.io/heypcb/esp32s3-qemu:1.0.0 \
+    docker run --rm -i --network none -v "$PWD:/work" ghcr.io/heypcb/esp32s3-qemu:1.0.1 \
       /opt/heypcb-esp32s3/libqemu-xtensa.so /opt/heypcb-esp32s3 /work/flash.bin
 
 Add a fourth argument, `octal-psram-8m`, for a module with 8 MB of octal
@@ -57,6 +57,19 @@ The protocol is [esp32c3-qemu's](../esp32c3-qemu/README.md#the-protocol).
   - I2C0 and I2C1 (`0x60013000`, `0x60027000`): the fork's ESP32-C3 I2C
     model (the S3's I2C controller is the C3's), each bus answered by
     PICSimLab's `picsimlab_i2c`, bus ids 0 and 1.
+- **Two fixes backported from [espressif/qemu](https://github.com/espressif/qemu)'s
+  release esp-develop-9.2.2-20261109** (the fork's copies predate them;
+  both files are byte-identical to that tag's):
+  - `hw/block/m25p80.c`: the GigaDevice flash (`gd25q64`, the model the
+    machine gives an 8 MB image) takes the quad-mode commands and their
+    continuous-read byte;
+  - `hw/ssi/esp32s3_spi.c`: the SPI1 controller counts a DIO or QIO read's
+    dummy cycles as the flash sees them, and starts with CS1 disabled.
+
+  Without them an 8 MB image built for QIO flash (an `…N8R8` module's
+  octal-PSRAM build) failed `Failed to set QIE bit` and then asserted in
+  ESP-IDF's `init_flash` (`esp_flash_init_default_chip`), rebooting in a
+  loop; with them it boots, as it does on Espressif's own release.
 - `hw/xtensa/esp32_picsimlab.c` shares its pin map and input table with the
   S3 machine, and ignores an ADC value when the ESP32 machine is not the one
   running.
