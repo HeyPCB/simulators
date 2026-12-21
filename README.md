@@ -188,8 +188,8 @@ on the image `tools/build.sh nrf54l15-bsim` built:
 | trufflehog over `/opt/heypcb-*` | 0 findings |
 | deny patterns over every file in `/opt/heypcb-*` | none beyond the 10 listed files |
 
-The published image (index `sha256:0ba12652…`, built by the publish run
-below on GitHub) passed the same scan with the same counts.
+The published image (index `sha256:0ba12652…`, built on GitHub by the
+publish workflow) passed the same scan with the same counts.
 
 After the list and the scanner check went into `tools/scan.sh` that day,
 esp8266-emu 1.0.0 (arm64) still passed every check, and a test image planted
@@ -199,8 +199,8 @@ gitleaks or trufflehog now stops the scan with exit 2; before, the scan
 reported no findings.
 
 The smoke test, from `tools/build.sh nrf54l15-bsim` (the second row is the
-build job of the [publish run](https://github.com/HeyPCB/simulators/actions/runs/50887789832),
-on GitHub's x86-64 `ubuntu-24.04` runner):
+build job of the run that published the image, on GitHub's x86-64
+`ubuntu-24.04` runner):
 
 | image | platform | serial | LED gaps (simulated time) | press → `pressed`, release → `released` | wall, build included |
 |---|---|---|---|---|---|
@@ -236,11 +236,9 @@ under emulation on an x86-64 host; it has not been run on arm64 hardware.
 The two QEMU images 1.0.0 were built from the tree of this repository's
 commit `6002402c5c745954c1c5bb286ecb044a223050e5`, esp32s3-qemu 1.0.1 from
 `9e2583a6d10ead668892b47ed28a9f07f97a71df`'s, esp8266-emu from
-`1c58d7eca3ed0ae3d7eebcd3c3f2631b6da56244`'s. Each image's
+`1c58d7eca3ed0ae3d7eebcd3c3f2631b6da56244`'s, nrf54l15-bsim 1.0.0 from
+`f25b84e76205eaf93e752fa556a0c009e46a712b`'s. Each image's
 `org.opencontainers.image.revision` names the commit that carried the same
 tree before this repository's history was rewritten; the trees are
 identical, file for file. Older tags in the QEMU packages
 (`64aed50`) predate this repository and are not built from it.
-nrf54l15-bsim 1.0.0 was built by the publish run above from
-`fc6aee38e36e52b3cd3c9e59070192b1c98a74cf`, the commit its revision label
-names.
