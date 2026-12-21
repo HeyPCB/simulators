@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: MIT */
+/* The simulated board has no LED or button nodes: give it the nRF54L15 DK's
+ * LED0 (P2.09, active high) and BUTTON0 (P1.13, to ground, pulled up), so
+ * the probe's led0 and sw0 are the same pins on both boards.
+ */
+/ {
+	leds {
+		compatible = "gpio-leds";
+		probe_led: led_0 {
+			gpios = <&gpio2 9 GPIO_ACTIVE_HIGH>;
+		};
+	};
+	buttons {
+		compatible = "gpio-keys";
+		probe_button: button_0 {
+			gpios = <&gpio1 13 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+		};
+	};
+	aliases {
+		led0 = &probe_led;
+		sw0 = &probe_button;
+	};
+};

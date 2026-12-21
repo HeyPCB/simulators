@@ -16,6 +16,15 @@ for every chip here:
 | esp32s3-qemu | `esp32s3-fw-probe.flash.bin.gz` | `esp32-s3-devkitc-1`, 8 MB DIO, USB CDC off on boot | GPIO2 | GPIO0 | UART0 (TX GPIO43) |
 | esp32s3-qemu (second smoke, with `octal-psram-8m`) | `esp32s3-n8r8-fw-probe.flash.bin.gz` | `esp32-s3-devkitc-1` built as an N8R8 module: 8 MB QIO flash, octal PSRAM (`qio_opi`), USB CDC off on boot | GPIO2 | GPIO0 | UART0 (TX GPIO43) |
 | esp8266-emu | `esp8266-fw-probe.flash.bin.gz` | `d1_mini` (ESP-12), 4 MB DIO | GPIO2 | GPIO0 | UART0 (TX GPIO1) |
+| nrf54l15-bsim | `nrf54l15-fw-probe/` (Zephyr source: the image builds it) | `nrf54l15bsim/nrf54l15/cpuapp` | P2.09 (73) | P1.13 (45) | UARTE20 (TX P1.04) |
+
+`nrf54l15-fw-probe/` (MIT) is the same program as a Zephyr app,
+`src/main.c`. It has no prebuilt image: nrf54l15-bsim builds it from source,
+because the nRF54L15's simulated board compiles an app for the host (see
+nrf54l15-bsim's README). Its loop sleeps 1 ms a pass, since on that board the
+clock moves only while the CPU waits. Its
+`boards/nrf54l15bsim_nrf54l15_cpuapp.overlay` gives led0 and sw0 the DK's
+LED0 and BUTTON0 pins, and its `.conf` keeps printk on UARTE20.
 
 Each `.flash.bin.gz` is the full flash image the simulator boots (bootloader,
 partition table, `boot_app0.bin`, the app, 0xFF between, padded to 4 MB, or

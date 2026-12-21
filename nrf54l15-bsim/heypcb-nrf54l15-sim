@@ -1,0 +1,329 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Run a Zephyr app on the simulated nRF54L15 application core.
+
+    heypcb-nrf54l15-sim --app DIR [--max-seconds 3] [--script inputs.txt]
+                        [--build-dir DIR] [--wall-timeout 300]
+
+1. Builds the app for Zephyr's nrf54l15bsim/nrf54l15/cpuapp board: the app's
+   code compiled for this host and linked with Nordic's models of the
+   nRF54L15's peripherals (nrf_hw_models). An app written for the nRF54L15 DK
+   keeps its DK files: boards/nrf54l15dk_nrf54l15_cpuapp.overlay and .conf
+   are added when the app has no nrf54l15bsim ones.
+2. Runs it for --max-seconds of SIMULATED time, with the pins the script
+   drives, beside BabbleSim's 2.4 GHz phy: the phy is what ends a simulated
+   nRF board's run (-sim_length), and with one board on it the radio has no
+   peer.
+3. Writes what the models saw, one JSON object a line, on stdout.
+
+Inputs, one a line (# starts a comment), times in simulated ms:
+    <ms> in <pin> <0|1|-1>
+<pin> is <port>.<pin> (1.13) or Nordic's absolute number, port * 32 + pin
+(45). The models have no pull resistors: a pin the script names starts
+released, and -1 releases it, to HIGH, the level a pull-up gives a button to
+ground. A pin the script never names reads 0.
+
+Output lines:
+    {"t": "build", "ok": true, "s": <seconds>}
+    {"t": "edges", "e": [[t_us, pin, level, "i"|"o"], ...]}   pin = port * 32 + pin
+    {"t": "uart", "u": 20, "vt_us": <t>, "d": "<hex>"}           one a serial line
+    {"t": "console", "vt_us": <t>, "s": "<text>"}                Zephyr's host console
+    {"t": "halt", "m": "<why>"}                                  the run did not finish
+    {"t": "stat", ...}                                           host times; the only line that varies
+
+Exit 0 when the run reached --max-seconds, 2 on bad arguments, 3 when the
+build failed, 4 when the run did not finish.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import signal
+import tempfile
+import time
+import uuid
+
+HOME = os.path.dirname(os.path.realpath(__file__))
+BOARD = "nrf54l15bsim/nrf54l15/cpuapp"
+DK = "nrf54l15dk_nrf54l15_cpuapp"
+BSIM = "nrf54l15bsim_nrf54l15_cpuapp"
+ZEPHYR_VERSION = "v4.4.2"
+
+
+def emit(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def halt(msg: str, code: int, **extra) -> int:
+    emit({"t": "halt", "m": msg, **extra})
+    return code
+
+
+def modules() -> str:
+    """ZEPHYR_MODULES: every source sources.txt lays out under modules/."""
+    out = []
+    with open(os.path.join(HOME, "sources.txt")) as f:
+        for line in f:
+            w = line.split()
+            if len(w) == 5 and not line.startswith("#") and w[3].startswith("modules/"):
+                out.append(os.path.join(HOME, w[3]))
+    return ";".join(out)
+
+
+def parse_pin(word: str) -> tuple[int, int]:
+    if "." in word:
+        port, pin = word.split(".", 1)
+        p, n = int(port), int(pin)
+    else:
+        p, n = divmod(int(word), 32)
+    if not (0 <= p <= 2 and 0 <= n <= 31):
+        raise ValueError(f"no pin {word} on the nRF54L15 (ports 0-2, pins 0-31)")
+    return p, n
+
+
+def parse_script(path: str | None) -> list[tuple[int, int, int, int]]:
+    """(t_us, port, pin, level) for every applied level, sorted, released pins starting HIGH."""
+    if not path:
+        return []
+    named, steps = [], []
+    with open(path) as f:
+        for no, line in enumerate(f, 1):
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            w = line.split()
+            if len(w) != 4 or w[1] != "in" or w[3] not in ("0", "1", "-1"):
+                raise ValueError(f"{path}:{no}: expected '<ms> in <pin> <0|1|-1>', got {line!r}")
+            t_us = round(float(w[0]) * 1000)
+            if t_us < 0:
+                raise ValueError(f"{path}:{no}: a negative time")
+            port, pin = parse_pin(w[2])
+            level = 1 if w[3] == "-1" else int(w[3])
+            if (port, pin) not in named:
+                named.append((port, pin))
+            steps.append((t_us, port, pin, level))
+    start = [(0, p, n, 1) for p, n in named if not any(t == 0 and (sp, sn) == (p, n) for t, sp, sn, _ in steps)]
+    return sorted(start + steps, key=lambda s: s[0])
+
+
+def build(app: str, out: str, wall: float) -> tuple[bool, str]:
+    env = {
+        "PATH": f"{HOME}/venv/bin:/usr/bin:/bin",
+        "HOME": os.path.join(out, "home"),
+        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "ZEPHYR_BASE": os.path.join(HOME, "zephyr"),
+        "ZEPHYR_TOOLCHAIN_VARIANT": "host",
+        "BSIM_COMPONENTS_PATH": os.path.join(HOME, "bsim", "components"),
+        "BSIM_OUT_PATH": os.path.join(HOME, "bsim"),
+    }
+    cmd = ["cmake", "-GNinja", "-S", app, "-B", os.path.join(out, "build"), f"-DBOARD={BOARD}",
+           f"-DZEPHYR_MODULES={modules()}", f"-DPython3_EXECUTABLE={HOME}/venv/bin/python3",
+           f"-DUSER_CACHE_DIR={out}/home/.cache/zephyr", f"-DBUILD_VERSION={ZEPHYR_VERSION}"]
+    # An app written for the DK: its board files, when it has none for the simulated board.
+    for ext, var in ((".overlay", "EXTRA_DTC_OVERLAY_FILE"), (".conf", "EXTRA_CONF_FILE")):
+        dk, sim = (os.path.join(app, "boards", b + ext) for b in (DK, BSIM))
+        if os.path.isfile(dk) and not os.path.isfile(sim):
+            cmd.append(f"-D{var}={dk}")
+    log = []
+    for step in (cmd, ["ninja", "-C", os.path.join(out, "build")]):
+        p = subprocess.run(step, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           errors="replace", timeout=wall)
+        log.append(p.stdout)
+        if p.returncode != 0:
+            return False, "".join(log)
+    return True, "".join(log)
+
+
+def uart_list(exe: str) -> dict[int, str]:
+    """The UART models' indices and the peripheral each one is (UARTE20 -> 20)."""
+    p = subprocess.run([exe, "-nosim", "-uart_list"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, errors="replace", timeout=60)
+    found = {}
+    for m in re.finditer(r"(\d+)\s*[:=-]?\s*UARTE?(\d+)", p.stdout):
+        found[int(m.group(1))] = m.group(2)
+    return found
+
+
+def read_csv(path: str) -> list[tuple[int, int, int, int]]:
+    rows = []
+    if not os.path.exists(path):
+        return rows
+    with open(path) as f:
+        for line in f:
+            w = line.strip().split(",")
+            if len(w) == 4 and w[0].isdigit():
+                rows.append((int(w[0]), int(w[1]), int(w[2]), int(w[3])))
+    return rows
+
+
+def read_uart_log(path: str) -> list[tuple[int, int]]:
+    """(frame end in us, byte) for every byte the UART sent."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            w = line.replace(",", " ").split()
+            if len(w) >= 2 and w[0].isdigit():
+                b = w[1]
+                out.append((int(w[0]), int(b, 16) if b.lower().startswith("0x") else int(b)))
+    return out
+
+
+def uart_lines(sent: list[tuple[int, int]]) -> list[tuple[int, bytes]]:
+    """Serial lines, each with the time its first byte ended; a line ends at a newline."""
+    lines, buf, t0 = [], bytearray(), None
+    for t, b in sent:
+        if not buf:
+            t0 = t
+        buf.append(b)
+        if b == 0x0A:
+            lines.append((t0, bytes(buf)))
+            buf = bytearray()
+    if buf:
+        lines.append((t0, bytes(buf)))
+    return lines
+
+
+def ipc_dir(sim_id: str) -> str:
+    """Where BabbleSim keeps a run's FIFOs: /tmp/bs_<user>/<sim_id>."""
+    try:
+        import pwd
+        user = pwd.getpwuid(os.geteuid()).pw_name
+    except (ImportError, KeyError):
+        user = os.environ.get("LOGNAME") or os.environ.get("USER") or str(os.geteuid())
+    return os.path.join("/tmp", f"bs_{user}", sim_id)
+
+
+def run_pair(phy: list[str], dev: list[str], run: str, wall: float) -> tuple[int | str | None, str, str]:
+    """Run the phy and the board until the phy ends the simulation; kill both after `wall` host seconds.
+
+    Returns the board's exit code (None on a timeout, "phy" when the phy died first), its output and the phy's."""
+    phy_out, dev_out = os.path.join(run, "phy.log"), os.path.join(run, "board.log")
+    with open(phy_out, "w") as pf, open(dev_out, "w") as df:
+        pp = subprocess.Popen(phy, cwd=os.path.dirname(phy[0]), stdout=pf, stderr=subprocess.STDOUT,
+                              start_new_session=True)
+        dp = subprocess.Popen(dev, cwd=run, stdout=df, stderr=subprocess.STDOUT, start_new_session=True)
+        code, phy_gone, deadline = None, None, time.monotonic() + wall
+        try:
+            while time.monotonic() < deadline:
+                code = dp.poll()
+                if code is not None:
+                    pp.wait(timeout=30)
+                    break
+                if pp.poll() is not None:
+                    # The phy ends the run, and the board follows within moments.
+                    # A board still waiting long after is waiting on a phy that failed.
+                    phy_gone = phy_gone or time.monotonic()
+                    if time.monotonic() - phy_gone > 10:
+                        code = "phy"
+                        break
+                time.sleep(0.05)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            for p in (dp, pp):
+                if p.poll() is None:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait()
+    read = lambda f: open(f, errors="replace").read()
+    return code, read(dev_out), read(phy_out)
+
+
+CONSOLE = re.compile(r"^d_\d+: @(\d+):(\d+):(\d+)\.(\d+)\s+(.*)$")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--app", required=True, help="the Zephyr app's folder (read only)")
+    ap.add_argument("--max-seconds", type=float, default=3.0, help="simulated seconds to run")
+    ap.add_argument("--script", help="timed pin inputs")
+    ap.add_argument("--build-dir", help="keep the build here (default: a temporary folder)")
+    ap.add_argument("--wall-timeout", type=float, default=300.0, help="host seconds for the build, and again for the run")
+    a = ap.parse_args()
+    if not os.path.isfile(os.path.join(a.app, "CMakeLists.txt")):
+        return halt(f"no CMakeLists.txt in {a.app}: not a Zephyr app", 2)
+    if not 0 < a.max_seconds <= 3600:
+        return halt("--max-seconds must be above 0 and at most 3600", 2)
+    try:
+        inputs = parse_script(a.script)
+    except (OSError, ValueError) as e:
+        return halt(f"bad script: {e}", 2)
+
+    out = a.build_dir or tempfile.mkdtemp(prefix="nrf54l15-sim-")
+    os.makedirs(os.path.join(out, "home"), exist_ok=True)
+    try:
+        t0 = time.monotonic()
+        try:
+            ok, log = build(os.path.abspath(a.app), out, a.wall_timeout)
+        except subprocess.TimeoutExpired:
+            return halt(f"the build took longer than {a.wall_timeout:g} s", 3)
+        build_s = time.monotonic() - t0
+        exe = os.path.join(out, "build", "zephyr", "zephyr.exe")
+        if not ok or not os.path.isfile(exe):
+            return halt("the build failed", 3, log="\n".join(log.splitlines()[-80:]))
+        emit({"t": "build", "ok": True, "s": round(build_s, 3), "board": BOARD, "zephyr": ZEPHYR_VERSION})
+
+        uarts = uart_list(exe)
+        run = os.path.join(out, "run")
+        os.makedirs(run, exist_ok=True)
+        gin, gout = os.path.join(run, "gpio_in.csv"), os.path.join(run, "gpio_out.csv")
+        with open(gin, "w") as f:
+            f.write("time(microsecond),port,pin,level\n")
+            f.writelines(f"{t},{p},{n},{lv}\n" for t, p, n, lv in inputs)
+        sim_id = f"heypcb_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        end_us = round(a.max_seconds * 1_000_000)
+        # The phy loads its channel and modem as ../lib/*.so from its working folder,
+        # and -nodump keeps it from writing ../results there (the image is read only).
+        phy = [os.path.join(HOME, "bsim", "bin", "bs_2G4_phy_v1"), f"-s={sim_id}", "-D=1",
+               f"-sim_length={end_us}", "-nodump"]
+        dev = [exe, f"-s={sim_id}", "-d=0", f"-gpio_in_file={gin}", f"-gpio_out_file={gout}"]
+        dev += [f"-uart{i}_log_txfile={os.path.join(run, f'uart{i}.txt')}" for i in sorted(uarts)]
+        t1 = time.monotonic()
+        code, stdout, phy_log = run_pair(phy, dev, run, a.wall_timeout)
+        shutil.rmtree(ipc_dir(sim_id), ignore_errors=True)
+        wall = time.monotonic() - t1
+
+        # A board runs ahead of the phy between syncs, so it stops a little past the end:
+        # what it did after --max-seconds is dropped, so every run reports the same span.
+        edges = [[t, p * 32 + n, lv, "i"] for t, p, n, lv in inputs if t <= end_us]
+        edges += [[t, p * 32 + n, lv, "o"] for t, p, n, lv in read_csv(gout) if t <= end_us]
+        edges.sort(key=lambda e: (e[0], e[3] == "o"))
+        emit({"t": "edges", "e": edges})
+        for i, name in sorted(uarts.items()):
+            sent = [(t, b) for t, b in read_uart_log(os.path.join(run, f"uart{i}.txt")) if t <= end_us]
+            for t, line in uart_lines(sent):
+                emit({"t": "uart", "u": int(name), "vt_us": t, "d": line.hex()})
+        for raw in stdout.splitlines():
+            m = CONSOLE.match(raw)
+            if m:
+                h, mi, s, frac = m.group(1, 2, 3, 4)
+                us = ((int(h) * 60 + int(mi)) * 60 + int(s)) * 1_000_000 + int(frac.ljust(6, "0")[:6])
+                if us <= end_us:
+                    emit({"t": "console", "vt_us": us, "s": m.group(5)})
+        emit({"t": "stat", "build_s": round(build_s, 3), "run_wall_s": round(wall, 3), "sim_s": a.max_seconds})
+        if code == "phy":
+            return halt("BabbleSim's phy stopped before the board finished: the simulation could not run", 4,
+                        phy=phy_log[-2000:], log=stdout[-4000:])
+        if code is None:
+            return halt(f"the run took longer than {a.wall_timeout:g} host seconds: on this board code runs in "
+                        "no simulated time, so a loop that never waits (k_sleep, k_msleep, k_busy_wait, an "
+                        "event) never lets the clock reach its end", 4, log=stdout[-4000:])
+        if code != 0:
+            why = f"signal {-code}" if code < 0 else f"exit {code}"
+            return halt(f"the simulated board stopped early ({why})", 4, log=stdout[-4000:], phy=phy_log[-2000:])
+        return 0
+    finally:
+        if not a.build_dir:
+            shutil.rmtree(out, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

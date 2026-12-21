@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Smoke test for an emulator image that is not a sidecar (esp8266-emu): boot
-the starter firmware (firmware/fw-probe) in the image, with no network, as the
-image's own non-root user, a read-only root and every capability dropped,
-with the press scripted on the machine's own clock, and check what the MACHINE
-saw (the same three checks as tools/sidecar_smoke.py):
+"""Smoke test for an emulator image that is not a sidecar (esp8266-emu,
+nrf54l15-bsim): boot the starter firmware (firmware/fw-probe, or the Zephyr
+app firmware/nrf54l15-fw-probe for an image that builds from source: --app)
+in the image, with no network, as the image's own non-root user, a read-only
+root and every capability dropped, with the press scripted on the machine's
+own clock, and check what the MACHINE saw (the same three checks as
+tools/sidecar_smoke.py):
 
 1. serial: the UART prints ``boot <mcu>`` and at least 4 ``led=`` lines;
 2. the LED pin, as the machine's GPIO model drove it (``edges`` events),
@@ -19,6 +21,9 @@ the same times (the emulator counts one instruction a cycle).
 Usage:
   tools/emu_smoke.py --image IMG [--platform linux/arm64] --dir /opt/heypcb-esp8266 \
       --exe esp8266emu --flash firmware/esp8266-fw-probe.flash.bin.gz --mcu esp8266 --led 2 --button 0
+  tools/emu_smoke.py --image IMG --platform linux/amd64 --dir /opt/heypcb-nrf54l15 \
+      --exe heypcb-nrf54l15-sim --app firmware/nrf54l15-fw-probe --mcu nrf54l15 --led 73 --button 45 \
+      --uart 20 --tmpfs-mb 768
 
 Exit 0 when every check passes, 1 when one fails, 2 when the run itself failed.
 Only the Python standard library and the docker CLI are needed.
@@ -45,44 +50,60 @@ def main() -> int:
     ap.add_argument("--platform", default=None)
     ap.add_argument("--dir", required=True, help="the image's directory, e.g. /opt/heypcb-esp8266")
     ap.add_argument("--exe", required=True)
-    ap.add_argument("--flash", required=True, help="a gzipped flash image")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--flash", help="a gzipped flash image")
+    src.add_argument("--app", help="a firmware's source folder, for an image that builds it (nrf54l15-bsim)")
     ap.add_argument("--mcu", required=True)
     ap.add_argument("--led", type=int, required=True)
     ap.add_argument("--button", type=int, required=True)
+    ap.add_argument("--uart", type=int, default=0, help="the UART the firmware prints on")
+    ap.add_argument("--tmpfs-mb", type=int, default=16, help="the container's /tmp (an image that builds needs room)")
     ap.add_argument("--wall-timeout", type=float, default=900.0)
     a = ap.parse_args()
 
     work = tempfile.mkdtemp(prefix="emu-smoke-")
     try:
         os.chmod(work, 0o755)
-        flash = os.path.join(work, "flash.bin")
-        with gzip.open(a.flash, "rb") as src, open(flash, "wb") as dst:
-            shutil.copyfileobj(src, dst)
-        os.chmod(flash, 0o644)
+        if a.flash:
+            flash = os.path.join(work, "flash.bin")
+            with gzip.open(a.flash, "rb") as src, open(flash, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.chmod(flash, 0o644)
+            fw_args = ["--flash", "/work/flash.bin", "--speed", "0", "--no-stdin"]
+        else:
+            shutil.copytree(a.app, os.path.join(work, "app"))
+            for root, dirs, files in os.walk(work):
+                for d in dirs:
+                    os.chmod(os.path.join(root, d), 0o755)
+                for f in files:
+                    os.chmod(os.path.join(root, f), 0o644)
+            fw_args = ["--app", "/work/app"]
         with open(os.path.join(work, "press.txt"), "w") as f:
             f.write(f"{PRESS_AT_MS} in {a.button} 0\n{RELEASE_AT_MS} in {a.button} -1\n")
         os.chmod(os.path.join(work, "press.txt"), 0o644)
-        cmd = ["docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=16m",
+        # An image that builds runs what it built from /tmp: exec, and room.
+        tmpfs = f"/tmp:rw,size={a.tmpfs_mb}m" + (",exec" if a.app else "")
+        cmd = ["docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", tmpfs,
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-v", f"{work}:/work:ro"]
         if a.platform:
             cmd += ["--platform", a.platform]
-        cmd += ["--entrypoint", f"{a.dir}/{a.exe}", a.image, "--flash", "/work/flash.bin", "--speed", "0",
-                "--max-seconds", str(SPAN_S), "--no-stdin", "--script", "/work/press.txt"]
+        cmd += ["--entrypoint", f"{a.dir}/{a.exe}", a.image, *fw_args,
+                "--max-seconds", str(SPAN_S), "--script", "/work/press.txt"]
         runs = []
         for _ in range(2):
             t0 = time.monotonic()
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=a.wall_timeout)
             if p.returncode != 0:
-                print(f"run failed (exit {p.returncode}): {p.stderr.strip()[-2000:]}")
+                print(f"run failed (exit {p.returncode}): {p.stderr.strip()[-2000:]}\n{p.stdout.strip()[-4000:]}")
                 return 2
-            runs.append((view(p.stdout), time.monotonic() - t0))
+            runs.append((view(p.stdout, a.uart), time.monotonic() - t0))
         return check(runs, a)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def view(stdout: str):
-    """Every pin edge, and every UART0 line with the emulated time of its first byte."""
+def view(stdout: str, uart: int = 0):
+    """Every pin edge, and every line of that UART with the emulated time of its first byte."""
     edges, lines, buf, t0, halt = [], [], "", None, None
     for raw in stdout.splitlines():
         try:
@@ -91,7 +112,7 @@ def view(stdout: str):
             continue
         if e.get("t") == "edges":
             edges += [tuple(x) for x in e["e"]]
-        elif e.get("t") == "uart" and e.get("u") == 0:
+        elif e.get("t") == "uart" and e.get("u") == uart:
             if not buf:
                 t0 = e.get("vt_us")
             buf += bytes.fromhex(e["d"]).decode("latin-1")
