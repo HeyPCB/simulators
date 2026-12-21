@@ -198,9 +198,9 @@ history, the file, gitleaks, trufflehog and the deny patterns. A missing
 gitleaks or trufflehog now stops the scan with exit 2; before, the scan
 reported no findings.
 
-The smoke test, from `tools/build.sh nrf54l15-bsim`. The second row is the
+The smoke test, from `tools/build.sh nrf54l15-bsim` (the second row is the
 build job of the [publish run](https://github.com/HeyPCB/simulators/actions/runs/50887789832),
-on GitHub's x86-64 `ubuntu-24.04` runner:
+on GitHub's x86-64 `ubuntu-24.04` runner):
 
 | image | platform | serial | LED gaps (simulated time) | press → `pressed`, release → `released` | wall, build included |
 |---|---|---|---|---|---|
