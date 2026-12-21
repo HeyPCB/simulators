@@ -188,6 +188,9 @@ on the image `tools/build.sh nrf54l15-bsim` built:
 | trufflehog over `/opt/heypcb-*` | 0 findings |
 | deny patterns over every file in `/opt/heypcb-*` | none beyond the 10 listed files |
 
+The published image (index `sha256:0ba12652…`, built by the publish run
+below on GitHub) passed the same scan with the same counts.
+
 After the list and the scanner check went into `tools/scan.sh` that day,
 esp8266-emu 1.0.0 (arm64) still passed every check, and a test image planted
 with a `.env` file, an AWS-style key pair and a home directory failed on the
@@ -195,11 +198,14 @@ history, the file, gitleaks, trufflehog and the deny patterns. A missing
 gitleaks or trufflehog now stops the scan with exit 2; before, the scan
 reported no findings.
 
-The smoke test, from `tools/build.sh nrf54l15-bsim`:
+The smoke test, from `tools/build.sh nrf54l15-bsim` (the second row is the
+build job of the [publish run](https://github.com/HeyPCB/simulators/actions/runs/50887789832),
+on GitHub's x86-64 `ubuntu-24.04` runner):
 
 | image | platform | serial | LED gaps (simulated time) | press → `pressed`, release → `released` | wall, build included |
 |---|---|---|---|---|---|
 | nrf54l15-bsim 1.0.0 | amd64, emulated on an arm64 Mac | `boot nrf54l15` at 3.693 ms, 11 `led=` lines on UARTE20 | 249.120–250.310 ms (the probe polls every 1 ms) | 20.223 ms, 20.463 ms | 46.8 s, 41.4 s (run twice: the same 16 edges and 15 lines) |
+| nrf54l15-bsim 1.0.0 | amd64 | `boot nrf54l15` at 3.693 ms, 11 `led=` lines on UARTE20 | 249.120–250.310 ms | 20.223 ms, 20.463 ms | 22.8 s, 20.3 s (the same 16 edges and 15 lines) |
 
 ### The smoke test, measured (2026-11-02)
 
@@ -225,6 +231,7 @@ under emulation on an x86-64 host; it has not been run on arm64 hardware.
 | `ghcr.io/heypcb/esp32-qemu` | `1.0.0`, `64aed503e34a` | `sha256:39d06deede35b7b38be693856f95c307325407d0b96f2db1e83325114331df25` | linux/amd64 `sha256:f999f1f1…`, linux/arm64 `sha256:ded82b3d…` |
 | `ghcr.io/heypcb/esp32s3-qemu` | `1.0.1`, `bdd57eb5ca77` | `sha256:b25834d9570fcd2bc3e7394e6911bfc96f24659fa66a84489d8e4adb65dea22e` | linux/amd64 `sha256:836aff3a…`, linux/arm64 `sha256:64227882…` |
 | `ghcr.io/heypcb/esp8266-emu` | `1.0.0`, `c4c840d59b60` | `sha256:41d5d85f2daab09422c11429016c050ab510b8b94746fb0c8d7e771bd6322ad1` | linux/amd64 `sha256:2a3dd2df…`, linux/arm64 `sha256:b858d648…` |
+| `ghcr.io/heypcb/nrf54l15-bsim` | `1.0.0`, `158b9710d6e1` | `sha256:0ba12652dea3336dbec8811b9ada9b8a925fd8836610fd2da41134fc5e3a4a61` | linux/amd64 `sha256:239813cf…` (also tagged `1.0.0-amd64`) |
 
 The two QEMU images 1.0.0 were built from the tree of this repository's
 commit `6002402c5c745954c1c5bb286ecb044a223050e5`, esp32s3-qemu 1.0.1 from
@@ -234,3 +241,6 @@ commit `6002402c5c745954c1c5bb286ecb044a223050e5`, esp32s3-qemu 1.0.1 from
 tree before this repository's history was rewritten; the trees are
 identical, file for file. Older tags in the QEMU packages
 (`64aed50`) predate this repository and are not built from it.
+nrf54l15-bsim 1.0.0 was built by the publish run above from
+`fc6aee38e36e52b3cd3c9e59070192b1c98a74cf`, the commit its revision label
+names.
