@@ -202,19 +202,30 @@ def ipc_dir(sim_id: str) -> str:
     return os.path.join("/tmp", f"bs_{user}", sim_id)
 
 
-def run_pair(phy: list[str], dev: list[str], run: str, wall: float) -> tuple[int | None, str, str]:
+def run_pair(phy: list[str], dev: list[str], run: str, wall: float) -> tuple[int | str | None, str, str]:
     """Run the phy and the board until the phy ends the simulation; kill both after `wall` host seconds.
 
-    Returns the board's exit code (None on a timeout), its output and the phy's."""
+    Returns the board's exit code (None on a timeout, "phy" when the phy died first), its output and the phy's."""
     phy_out, dev_out = os.path.join(run, "phy.log"), os.path.join(run, "board.log")
     with open(phy_out, "w") as pf, open(dev_out, "w") as df:
         pp = subprocess.Popen(phy, cwd=os.path.dirname(phy[0]), stdout=pf, stderr=subprocess.STDOUT,
                               start_new_session=True)
         dp = subprocess.Popen(dev, cwd=run, stdout=df, stderr=subprocess.STDOUT, start_new_session=True)
-        code = None
+        code, phy_gone, deadline = None, None, time.monotonic() + wall
         try:
-            code = dp.wait(timeout=wall)
-            pp.wait(timeout=30)
+            while time.monotonic() < deadline:
+                code = dp.poll()
+                if code is not None:
+                    pp.wait(timeout=30)
+                    break
+                if pp.poll() is not None:
+                    # The phy ends the run, and the board follows within moments.
+                    # A board still waiting long after is waiting on a phy that failed.
+                    phy_gone = phy_gone or time.monotonic()
+                    if time.monotonic() - phy_gone > 10:
+                        code = "phy"
+                        break
+                time.sleep(0.05)
         except subprocess.TimeoutExpired:
             pass
         finally:
@@ -298,6 +309,9 @@ def main() -> int:
                 if us <= end_us:
                     emit({"t": "console", "vt_us": us, "s": m.group(5)})
         emit({"t": "stat", "build_s": round(build_s, 3), "run_wall_s": round(wall, 3), "sim_s": a.max_seconds})
+        if code == "phy":
+            return halt("BabbleSim's phy stopped before the board finished: the simulation could not run", 4,
+                        phy=phy_log[-2000:], log=stdout[-4000:])
         if code is None:
             return halt(f"the run took longer than {a.wall_timeout:g} host seconds: on this board code runs in "
                         "no simulated time, so a loop that never waits (k_sleep, k_msleep, k_busy_wait, an "
