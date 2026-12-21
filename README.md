@@ -11,6 +11,7 @@ published as a public package. One folder per image.
 | [`ghcr.io/heypcb/esp32-qemu`](https://github.com/orgs/HeyPCB/packages/container/package/esp32-qemu) | ESP32 classic (Xtensa LX6): GPIO in/out, UART, I2C | [lcgamboa/qemu `64aed503e34a`](https://github.com/lcgamboa/qemu/tree/64aed503e34a7f52f648374d7d5706ca6d71b606) (`esp32-picsimlab`) | GPL-2.0 (QEMU), GPL-2.0-or-later (sidecar) | `1.0.0`, `64aed503e34a` | amd64, arm64 |
 | [`ghcr.io/heypcb/esp32s3-qemu`](https://github.com/orgs/HeyPCB/packages/container/package/esp32s3-qemu) | ESP32-S3 (Xtensa LX7): GPIO0–48 in/out, UART, I2C; 8 MB octal PSRAM on request | [lcgamboa/qemu `bdd57eb5ca77`](https://github.com/lcgamboa/qemu/tree/bdd57eb5ca77b5e63cbf1b260b42bd030d1934e2) (`esp32s3`, + `esp32s3-picsimlab.patch`: the `esp32s3-picsimlab` machine) | GPL-2.0 (QEMU), GPL-2.0-or-later (patch, sidecar) | `1.0.1`, `bdd57eb5ca77` | amd64, arm64 |
 | [`ghcr.io/heypcb/esp8266-emu`](https://github.com/orgs/HeyPCB/packages/container/package/esp8266-emu) | ESP8266 / ESP8285 (Xtensa LX106): GPIO0–16 in/out, UART | [digitake/esp8266-emulator `c4c840d59b60`](https://github.com/digitake/esp8266-emulator/tree/c4c840d59b6081c01cab56c6079fc089243c294d) (`esp8266emu`, + `uart-times.patch`) | MIT | `1.0.0`, `c4c840d59b60` | amd64, arm64 |
+| [`ghcr.io/heypcb/nrf54l15-bsim`](https://github.com/orgs/HeyPCB/packages/container/package/nrf54l15-bsim) | nRF54L15 application core (Arm Cortex-M33): GPIO P0–P2 in/out, UARTE, GRTC, timers; builds and runs a Zephyr app's source | [zephyrproject-rtos/nrf_hw_models `158b9710d6e1`](https://github.com/zephyrproject-rtos/nrf_hw_models/tree/158b9710d6e10c57b2c623f8f4178f0bbc85c23f) with Zephyr [`v4.4.2`](https://github.com/zephyrproject-rtos/zephyr/tree/v4.4.2)'s `nrf54l15bsim` board and BabbleSim (`sources.txt`) | Apache-2.0 (Zephyr, the models, BabbleSim), BSD-3-Clause (nrfx), MIT (`heypcb-nrf54l15-sim`) | `1.0.0`, `158b9710d6e1` | amd64 |
 
 Tags are never only `latest`: each image is tagged with its version and with
 the upstream commit it was built from, and should be pulled by digest.
@@ -22,18 +23,24 @@ the upstream commit it was built from, and should be pulled by digest.
     <image>/sidecar.c      the program the image runs (GPL-2.0-or-later)
     <image>/*.patch        HeyPCB's changes to the upstream source, applied by the Dockerfile
     <image>/image.env      version, tags, platforms, and how the smoke test drives it
+    <image>/sources.txt    every upstream archive an image builds from, by revision and sha256 (nrf54l15-bsim)
+    <image>/heypcb-*-sim   the program an image runs when it builds the firmware itself (nrf54l15-bsim)
+    <image>/scan-known.txt what tools/scan.sh finds in an image's upstream sources, each read (nrf54l15-bsim)
     <image>/README.md      what it simulates, its protocol, its licence and source
-    firmware/              fw-probe, the starter firmware the smoke tests boot, and its build
+    firmware/              fw-probe, the starter firmware the smoke tests boot, and its build;
+                           nrf54l15-fw-probe, the same program as a Zephyr app
     tools/build.sh         build every platform, smoke-test each, push (or one platform: ONLY_PLATFORM, --save)
     tools/publish.sh       push platforms built and tested apart, then the version's index
     tools/sidecar_smoke.py the smoke test (Python standard library + docker)
-    tools/emu_smoke.py     the same smoke test for an image that runs its emulator directly (esp8266-emu)
+    tools/emu_smoke.py     the same smoke test for an image that runs its emulator directly (esp8266-emu),
+                           or builds the firmware from source and runs it (nrf54l15-bsim, --app)
     tools/scan.sh          the security checks run before anything is published
 
 ## Rebuild
 
 You need Docker with the containerd image store (for multi-platform images)
-and, on an x86-64 host, arm64 emulation:
+and, on an x86-64 host, arm64 emulation (nrf54l15-bsim is amd64 only: an
+arm64 host builds and runs it under amd64 emulation instead):
 
     docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
 
@@ -42,6 +49,8 @@ Then, from a checkout of this repository:
     REVISION=$(git rev-parse HEAD) tools/build.sh esp32-qemu            # build + smoke-test amd64 and arm64
     REVISION=$(git rev-parse HEAD) tools/build.sh esp32-qemu --push     # ...and push both tags
     firmware/build.sh                                                   # rebuild the smoke-test firmware
+    (. esp32-qemu/image.env && tools/scan.sh ghcr.io/heypcb/esp32-qemu:1.0.0 "$PLATFORMS" \
+       "${SCAN_ALLOW_TOOLS:-}" "${SCAN_KNOWN:-}")                       # the security checks, before a push
 
 The build downloads the pinned upstream source and checks its sha256; the
 images run with no network. `.github/workflows/build.yml` runs the same
@@ -49,7 +58,9 @@ script on GitHub's runners, by hand only (`workflow_dispatch`), never on a
 push: each platform on a runner of its own architecture (`ONLY_PLATFORM`),
 smoke-tested and handed on as an artifact; only when every platform passed
 does `tools/publish.sh` push them (as `<version>-<arch>`) and join them under
-the version and upstream tags.
+the version and upstream tags. A platform the image's `image.env` does not
+list (arm64, for nrf54l15-bsim) has nothing to build: its job says so and
+passes.
 
 ## The smoke test
 
@@ -89,6 +100,11 @@ An image is pushed only after every platform passes.
   them (each image's README).
 - The prebuilt smoke-test firmware links Arduino-ESP32 (LGPL-2.1-or-later)
   and ESP-IDF (Apache-2.0): [firmware/README.md](firmware/README.md).
+- nrf54l15-bsim carries Zephyr, Nordic's nrf_hw_models, BabbleSim and
+  CMSIS_6 (Apache-2.0) and hal_nordic (nrfx: BSD-3-Clause), each archive with
+  its own licence files, and `heypcb-nrf54l15-sim` (MIT); its
+  `SOURCE.txt` names every archive by revision and sha256
+  ([nrf54l15-bsim/README.md](nrf54l15-bsim/README.md)).
 
 Every image carries `org.opencontainers.image.source`
 (`https://github.com/HeyPCB/simulators`), `.description`, `.licenses`,
@@ -117,6 +133,18 @@ full history):
   run-time libraries, no compiler, build tool, git, curl, Python or package
   cache in the final stage, `USER 10001:10001`; the smoke test runs it with
   no network, a read-only root filesystem and every capability dropped.
+  The one exception is nrf54l15-bsim, which compiles the app it simulates
+  (Zephyr's simulated nRF boards are the app itself, built for the host), so
+  it carries Ubuntu's `gcc-multilib`, `g++-multilib`, `make` and `python3`,
+  and CMake and Ninja in its venv. It still has no git, curl, wget or package
+  cache, runs as `10001:10001` with no network, and builds in `/tmp`.
+  `tools/scan.sh` allows exactly the tools its `image.env` names
+  (`SCAN_ALLOW_TOOLS`) and fails any other. Its upstream files (Zephyr, CMake,
+  a Python package) hold things the scan flags that are not secrets: example
+  paths in comments, the standard JWT header, key-slot names gitleaks reads as
+  keys. [`nrf54l15-bsim/scan-known.txt`](nrf54l15-bsim/scan-known.txt)
+  (`SCAN_KNOWN`) lists each by file, after a read; a finding in any other file
+  still fails.
 
 ### The last run (2026-11-02, before each image was pushed)
 
@@ -144,6 +172,35 @@ nothing but the account's display name in the commit authors. The smoke-test
 firmware was rebuilt in a container for this repository because the images
 built earlier on a workstation carried its home directory in their strings.
 
+### nrf54l15-bsim 1.0.0 (2026-12-21)
+
+`tools/scan.sh ghcr.io/heypcb/nrf54l15-bsim:1.0.0 linux/amd64 "$SCAN_ALLOW_TOOLS" "$SCAN_KNOWN"`,
+on the image `tools/build.sh nrf54l15-bsim` built:
+
+| Check | linux/amd64 |
+|---|---|
+| runs as | `10001:10001` |
+| `docker history --no-trunc`, env, labels: deny patterns | none |
+| secret-bearing files anywhere in the filesystem | none beyond the 1 listed (`Kconfig.env`, a Kconfig menu) |
+| compiler, build tool, git, curl, wget, Python, pip | `gcc`, `g++`, `make`, `python3` (allowed); no other |
+| apt lists, cached packages | none |
+| gitleaks over `/opt/heypcb-*` | no leaks beyond the 4 listed |
+| trufflehog over `/opt/heypcb-*` | 0 findings |
+| deny patterns over every file in `/opt/heypcb-*` | none beyond the 10 listed files |
+
+After the list and the scanner check went into `tools/scan.sh` that day,
+esp8266-emu 1.0.0 (arm64) still passed every check, and a test image planted
+with a `.env` file, an AWS-style key pair and a home directory failed on the
+history, the file, gitleaks, trufflehog and the deny patterns. A missing
+gitleaks or trufflehog now stops the scan with exit 2; before, the scan
+reported no findings.
+
+The smoke test, from `tools/build.sh nrf54l15-bsim`:
+
+| image | platform | serial | LED gaps (simulated time) | press → `pressed`, release → `released` | wall, build included |
+|---|---|---|---|---|---|
+| nrf54l15-bsim 1.0.0 | amd64, emulated on an arm64 Mac | `boot nrf54l15` at 3.693 ms, 11 `led=` lines on UARTE20 | 249.120–250.310 ms (the probe polls every 1 ms) | 20.223 ms, 20.463 ms | 46.8 s, 41.4 s (run twice: the same 16 edges and 15 lines) |
+
 ### The smoke test, measured (2026-11-02)
 
 | image | platform | serial | LED gaps (machine time) | press → `pressed`, release → `released` | wall |
@@ -166,11 +223,14 @@ under emulation on an x86-64 host; it has not been run on arm64 hardware.
 |---|---|---|---|
 | `ghcr.io/heypcb/esp32c3-qemu` | `1.0.0`, `64aed503e34a` | `sha256:ae483f1d9f930980610c50969290271ac37ee3f753add12efb08c5da4c14ce16` | linux/amd64 `sha256:9f710de7…`, linux/arm64 `sha256:95b31201…` |
 | `ghcr.io/heypcb/esp32-qemu` | `1.0.0`, `64aed503e34a` | `sha256:39d06deede35b7b38be693856f95c307325407d0b96f2db1e83325114331df25` | linux/amd64 `sha256:f999f1f1…`, linux/arm64 `sha256:ded82b3d…` |
-
+| `ghcr.io/heypcb/esp32s3-qemu` | `1.0.1`, `bdd57eb5ca77` | `sha256:b25834d9570fcd2bc3e7394e6911bfc96f24659fa66a84489d8e4adb65dea22e` | linux/amd64 `sha256:836aff3a…`, linux/arm64 `sha256:64227882…` |
 | `ghcr.io/heypcb/esp8266-emu` | `1.0.0`, `c4c840d59b60` | `sha256:41d5d85f2daab09422c11429016c050ab510b8b94746fb0c8d7e771bd6322ad1` | linux/amd64 `sha256:2a3dd2df…`, linux/arm64 `sha256:b858d648…` |
 
-The two QEMU images were built from commit
-`1394e5202b4d0a6615f0fda194cf0944aa6e06cc` of this repository, esp8266-emu
-from `f92020b4286a92635575d66de215ff32ef33655f` (each image's
-`org.opencontainers.image.revision`). Older tags in the QEMU packages
+The two QEMU images 1.0.0 were built from the tree of this repository's
+commit `6002402c5c745954c1c5bb286ecb044a223050e5`, esp32s3-qemu 1.0.1 from
+`9e2583a6d10ead668892b47ed28a9f07f97a71df`'s, esp8266-emu from
+`1c58d7eca3ed0ae3d7eebcd3c3f2631b6da56244`'s. Each image's
+`org.opencontainers.image.revision` names the commit that carried the same
+tree before this repository's history was rewritten; the trees are
+identical, file for file. Older tags in the QEMU packages
 (`64aed50`) predate this repository and are not built from it.

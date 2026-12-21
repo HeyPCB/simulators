@@ -1,0 +1,16 @@
+# What the image builds from: each is GitHub's archive of <owner/repo> at
+# <rev> (codeload.github.com/<owner/repo>/tar.gz/<rev>), checked by sha256,
+# laid out under /opt/heypcb-nrf54l15/<path> as a west workspace puts it.
+# The revisions are the ones Zephyr v4.4.2's own west.yml pins (the release
+# HeyPCB's engine builds Zephyr apps with); heypcb-nrf54l15-sim passes every
+# modules/ entry to the build as ZEPHYR_MODULES.
+# name owner/repo rev path sha256
+zephyr zephyrproject-rtos/zephyr v4.4.2 zephyr f7dc23a6b848755f32ec9ef018b4b3d0665ff369494b0c69abe00b70ebd81d54
+hal_nordic zephyrproject-rtos/hal_nordic 44fd3d44b15cb75f80a25b4679f91d2787e28664 modules/hal/nordic c703178d22574273f4341d731d0656933238db95a19efff6f9004d33c3f9b0d4
+cmsis_6 zephyrproject-rtos/CMSIS_6 30a859f44ef8ab4dc8f84b03ed586fd16ccf9d74 modules/hal/cmsis_6 2abdac3b892f0c9786bd15fc18728aa05463d919df726f9a837ed51457975bd3
+nrf_hw_models zephyrproject-rtos/nrf_hw_models 158b9710d6e10c57b2c623f8f4178f0bbc85c23f modules/bsim_hw_models/nrf_hw_models 77aad24f120a9075104b30754106a4cbd29306be0a30c71c2cdde470f48b1bff
+bsim_base BabbleSim/base 1cce925c72805cfdbb6341ca8c0755c7d42699d3 bsim/components c57ce97db05c09868182d26abe21cc80ef5c423ef7a29fd33799a3803508a775
+bsim_2G4_libPhyComv1 BabbleSim/ext_2G4_libPhyComv1 23e7a84f5bc452a361ab30acf3abb9dbdb57e9a8 bsim/components/ext_2G4_libPhyComv1 23c82bbf31b7d293ea72dc9a8f9c0570f78fe2481e5c1932a9fcdaed23b9e005
+bsim_2G4_phy_v1 BabbleSim/ext_2G4_phy_v1 b0e49ae3dd4d6d0f2286fd1392cee1b5206f5bbc bsim/components/ext_2G4_phy_v1 8f54ca481d017a5f218b96fd6125f290c735ae69322c12ea4070d9001d6907f1
+bsim_2G4_channel_NtNcable BabbleSim/ext_2G4_channel_NtNcable 20a38c997f507b0aa53817aab3d73a462fff7af1 bsim/components/ext_2G4_channel_NtNcable fa2f489b32c48b5da529e9f746c878c88396f0481a0b0b662f2b7352aba8fa4e
+bsim_2G4_modem_magic BabbleSim/ext_2G4_modem_magic d8281acb634895c8a769489c27146bdfe1a54938 bsim/components/ext_2G4_modem_magic deb0224bb7ca40844f05fe616ddc02ec1a29b17f54256353fc0ef8697a19d1fc

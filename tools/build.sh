@@ -49,10 +49,15 @@ SMOKE_IMG="$IMG:$VERSION"
 for p in $(echo "$PLATFORMS" | tr ',' ' '); do
   echo "== smoke $SMOKE_IMG on $p"
   if [ "${SMOKE_KIND:-sidecar}" = emu ]; then
-    # An emulator the image runs itself, inputs from a timed script.
+    # An emulator the image runs itself, inputs from a timed script. An image
+    # that builds the firmware from source (SMOKE_APP: nrf54l15-bsim) gets the
+    # probe's source, room in /tmp to build it, and names the UART it prints on.
+    if [ -n "${SMOKE_APP:-}" ]; then fw="--app $SMOKE_APP"; else fw="--flash $SMOKE_FLASH"; fi
+    # shellcheck disable=SC2086 # fw is two words
     python3 tools/emu_smoke.py --image "$SMOKE_IMG" --platform "$p" \
-      --dir "$SMOKE_DIR" --exe "$SMOKE_EXE" --flash "$SMOKE_FLASH" \
-      --mcu "$SMOKE_MCU" --led "$SMOKE_LED" --button "$SMOKE_BUTTON"
+      --dir "$SMOKE_DIR" --exe "$SMOKE_EXE" $fw \
+      --mcu "$SMOKE_MCU" --led "$SMOKE_LED" --button "$SMOKE_BUTTON" \
+      --uart "${SMOKE_UART:-0}" --tmpfs-mb "${SMOKE_TMPFS_MB:-16}"
   else
     python3 tools/sidecar_smoke.py --image "$SMOKE_IMG" --platform "$p" \
       --dir "$SMOKE_DIR" --exe "$SMOKE_EXE" --lib "$SMOKE_LIB" --flash "$SMOKE_FLASH" \

@@ -1,0 +1,31 @@
+# What tools/scan.sh finds in this image's third-party sources, each read and
+# none a secret. Every file is upstream's, unchanged (sources.txt and
+# requirements.txt pin them). A finding passes only when its check and file
+# are listed here; any other still fails the scan.
+#
+#   tools/scan.sh ghcr.io/heypcb/nrf54l15-bsim:1.0.0 linux/amd64 "$SCAN_ALLOW_TOOLS" nrf54l15-bsim/scan-known.txt
+#
+# <check> <path from the image's root>   # what it is
+
+# A Kconfig menu named Kconfig.env (the POSIX shell's environment command), not a dotenv file.
+file opt/heypcb-nrf54l15/zephyr/lib/posix/shell/Kconfig.env
+
+# gitleaks' generic-api-key on hardware key-slot and key-mode names (kDCP_KeySlot0, kCAU3_KeySlot1, IEEE802154_KEY_ID_MODE_IMPLICIT).
+gitleaks opt/heypcb-nrf54l15/zephyr/drivers/crypto/crypto_mcux_dcp.c
+gitleaks opt/heypcb-nrf54l15/zephyr/subsys/bluetooth/controller/ll_sw/openisa/hal/RV32M1/ecb.c
+gitleaks opt/heypcb-nrf54l15/zephyr/subsys/net/l2/ieee802154/ieee802154_security.c
+
+# The standard JWT headers {"alg":"RS256","typ":"JWT"} and {"alg":"ES256","typ":"JWT"} in base64.
+deny opt/heypcb-nrf54l15/zephyr/subsys/jwt/jwt.c
+# Example paths in comments and help text: made-up users' home folders.
+deny opt/heypcb-nrf54l15/zephyr/CMakeLists.txt
+deny opt/heypcb-nrf54l15/zephyr/Kconfig.zephyr
+deny opt/heypcb-nrf54l15/zephyr/cmake/modules/extensions.cmake
+deny opt/heypcb-nrf54l15/zephyr/soc/intel/intel_adsp/common/CMakeLists.txt
+deny opt/heypcb-nrf54l15/zephyr/scripts/west_commands/zspdx/getincludes.py
+deny opt/heypcb-nrf54l15/zephyr/scripts/build/gen_relocate_app.py
+# CMake's own files: an example path in FindDoxygen, and the author's path inside its Visual Studio macro template.
+deny opt/heypcb-nrf54l15/venv/lib/python3.12/site-packages/cmake/data/share/cmake-4.4/Modules/FindDoxygen.cmake
+deny opt/heypcb-nrf54l15/venv/lib/python3.12/site-packages/cmake/data/share/cmake-4.4/Templates/CMakeVSMacros1.vsmacros
+# rpds-py's SBOM names the folder on the CI runner it was built in.
+deny opt/heypcb-nrf54l15/venv/lib/python3.12/site-packages/rpds_py-2026.9.1.dist-info/sboms/rpds-py.cyclonedx.json
