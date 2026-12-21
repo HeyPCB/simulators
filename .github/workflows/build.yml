@@ -98,4 +98,9 @@ jobs:
           IMAGE: ${{ inputs.image }}
         run: |
           case "$IMAGE" in *[!a-z0-9-]*|"") echo "bad image name"; exit 2;; esac
-          tools/publish.sh "$IMAGE" "$RUNNER_TEMP"/images/*/image.tar
+          # download-artifact puts one artifact straight into images/, and each of
+          # several into images/<name>/ (an amd64-only image has one).
+          # shellcheck disable=SC2046 # one path a word; the runner's paths have no spaces
+          set -- $(find "$RUNNER_TEMP/images" -name image.tar | sort)
+          [ "$#" -gt 0 ] || { echo "no tested image among the artifacts: nothing published"; exit 2; }
+          tools/publish.sh "$IMAGE" "$@"
